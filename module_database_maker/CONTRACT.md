@@ -70,6 +70,7 @@
   "version": 1,
   "created_at": "2026-12-01T12:00:00+00:00",
   "input_sha256": "…",
+  "input_paths": ["data/input"],
   "documents": [{"name": "algebra_7.md", "path": "data/input/algebra_7.md",
                  "sha256": "…", "chars": 123456, "blocks": 42}],
   "options": {"target_tokens": 1000, "min_tokens": 600,
@@ -124,12 +125,15 @@
  "prompt_version": "3", "input_sha256": "…", "blocks_sha256": "…",
  "options": {"target_tokens": 1000, "window": 2, "chars_per_token": 3.3,
              "grounding_min": 0.3, "verify_grounding": true},
- "last_block_id": "B000042", "next_index": 43, "processed": 42,
+ "last_block_id": "B000042", "next_index": 43, "processed": 43,
  "records": 57, "failed_blocks": [], "finished": false,
  "started_at": "…", "updated_at": "…"}
 ```
 
 `next_index` — 0-based индекс следующего необработанного блока.
+`processed` — сколько блоков обработано за всё время, включая повторные
+попытки `--retry-failed`; значение только растёт и не обязано совпадать с
+`next_index`.
 `blocks_sha256` — SHA-256 канонического содержимого блоков (id, doc,
 `heading_path`, `char_start`, `char_end`, `text` по порядку) плюс
 `input_sha256` и опции нарезки; `created_at`, абсолютные пути и mtime файла в
@@ -504,10 +508,14 @@ class Pipeline:
 
 1. Блоки: если `cfg.force or cfg.rebuild_blocks or not blocks_file.exists()` —
    `load_documents` + `build_blocks` + `save_blocks`. Иначе `load_blocks`.
-   Если `blocks.json` собран из другого набора входов (сравнение
-   `meta.input_paths`/`meta.documents[].path` с `cfg.input_paths`), то при
-   обычном прогоне блоки пересобираются с предупреждением, а при `--resume` —
-   `SystemExit` с предложением `--rebuild-blocks`/`--force`.
+   Свежесть `blocks.json` проверяется по трём уровням: запрошенные
+   `meta.input_paths` против `cfg.input_paths`, найденные файлы против
+   `meta.documents[].path`, и SHA-256 каждого файла против
+   `meta.documents[].sha256`. Правка содержимого уже существующего входа
+   обнаруживается по хэшу. При расхождении обычный прогон пересобирает блоки
+   с предупреждением, а `--resume`/`--retry-failed` — `SystemExit` с
+   предложением `--rebuild-blocks`/`--force`. Старый `blocks.json` без
+   `input_paths`/`sha256` считается совместимым (проверка только по путям).
    `--dry-run` — только построить/загрузить блоки, вывести статистику и выйти.
 2. `Journal.load()`. `StateStore.load()`.
 3. Совместимость возобновления: `model`, `prompt_version`, `input_sha256`,

@@ -685,6 +685,7 @@ def build_blocks(inputs: Sequence[Path], cfg: Config) -> tuple[list[Block], dict
         "version": 1,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "input_sha256": _input_sha256(documents),
+        "input_paths": [os.path.abspath(str(item)) for item in inputs],
         "documents": documents_meta,
         "options": options.as_dict(),
     }
@@ -697,6 +698,7 @@ def save_blocks(path: Path, blocks: Sequence[Block], meta: dict) -> None:
         "version": 1,
         "created_at": meta.get("created_at") or datetime.now(timezone.utc).isoformat(),
         "input_sha256": meta.get("input_sha256", ""),
+        "input_paths": meta.get("input_paths", []),
         "documents": meta.get("documents", []),
         "options": meta.get("options", {}),
         "blocks": [block.as_dict() for block in blocks],

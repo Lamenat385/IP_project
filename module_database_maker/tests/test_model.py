@@ -110,6 +110,20 @@ def test_parse_skips_a_candidate_with_a_broken_record():
     assert [record.block_id for record in records] == ["B000043"]
 
 
+def test_parse_recovers_a_payload_after_an_unclosed_earlier_object():
+    # One missing brace makes every later payload nested inside the broken
+    # object at bracket level.  The balanced spans are still tried.
+    valid = _payload(_record_dict(block_id="B000044"))
+    content = '{"oops": [1, 2, and then\n' + valid
+    assert [record.block_id for record in parse_response(content)] == ["B000044"]
+
+
+def test_parse_recovers_a_bare_array_nested_in_a_broken_blob():
+    valid = json.dumps([_record_dict(block_id="B000045")], ensure_ascii=False)
+    content = "модель начала с мусора {\"x\": [\n" + valid
+    assert [record.block_id for record in parse_response(content)] == ["B000045"]
+
+
 def test_parse_empty_list_and_empty_records_are_valid():
     assert parse_response("[]") == []
     assert parse_response('{"records": []}') == []

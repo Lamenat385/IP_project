@@ -220,10 +220,19 @@ class Pipeline:
     def _model_calls(self) -> int:
         return int(getattr(self.extractor, "calls", 0) or 0)
 
-    def _count_call(self, summary: RunSummary, before: int) -> None:
-        """Account for one (possibly retried) model call."""
-        delta = self._model_calls() - before
-        summary.model_calls += delta if delta > 0 else 1
+    def _count_call(self, summary: RunSummary, before: int, assumed: int = 1) -> None:
+        """Account for one (possibly retried) model call.
+
+        ``Extractor.calls`` is authoritative when present; a failure that
+        happened before the request was sent (e.g. prompt building raised
+        ``ValueError``) contributes nothing.  ``assumed`` is only used for
+        stand-in extractors that do not keep a counter.
+        """
+        if hasattr(self.extractor, "calls"):
+            delta = self._model_calls() - before
+            summary.model_calls += max(0, delta)
+        else:
+            summary.model_calls += max(0, int(assumed))
 
     def _accumulate_tokens(self, summary: RunSummary, reply: ModelReply) -> None:
         if reply.prompt_tokens:
@@ -245,41 +254,69 @@ class Pipeline:
         for item in paths or ():
             if item is None:
                 continue
-            try:
-                keys.add(os.path.normcase(os.path.abspath(str(item))))
-            except (OSError, TypeError, ValueError):  # pragma: no cover - defensive
-                keys.add(os.path.normcase(str(item)))
+            keys.add(Pipeline._path_key(item))
         return keys
 
-    def _blocks_match_inputs(self, meta: dict[str, Any]) -> bool:
-        """Whether the loaded ``blocks.json`` was built from these inputs.
+    @staticmethod
+    def _path_key(path: Any) -> str:
+        try:
+            return os.path.normcase(os.path.abspath(str(path)))
+        except (OSError, TypeError, ValueError):  # pragma: no cover - defensive
+            return os.path.normcase(str(path))
 
-        ``blocks.json`` stores the resolved document paths (``meta["documents"]``)
-        and, in newer versions, the requested inputs (``meta["input_paths"]``).
-        Missing metadata means "cannot tell" and is treated as matching, which
-        keeps hand-written fixtures resumable.
+    def _blocks_mismatch(self, meta: dict[str, Any]) -> str | None:
+        """Short reason why ``blocks.json`` does not match the current inputs.
+
+        ``None`` means the cached blocks are usable.  Two levels are checked:
+        the requested ``--input`` paths (``meta["input_paths"]``) and the
+        discovered documents, including their raw file digests.  The digest
+        check catches an in-place edit of an existing input file, which a
+        path-only comparison would silently accept and then resume from stale
+        blocks.  Missing metadata means "cannot tell" and keeps hand-written
+        fixtures resumable.
         """
         cfg = self.cfg
         stored_paths = meta.get("input_paths")
         if isinstance(stored_paths, (list, tuple)) and stored_paths:
             stored = self._normalized_paths(stored_paths)
             current = self._normalized_paths(cfg.input_paths)
-            return stored == current
+            if stored != current:
+                return "the requested --input paths differ"
 
         documents = meta.get("documents")
         if not isinstance(documents, (list, tuple)):
-            return True
+            return None
         stored_docs = [
             document.get("path")
             for document in documents
             if isinstance(document, dict) and document.get("path")
         ]
         if not stored_docs:
-            return True
+            return None
         # ``discover_documents`` raises ``FileNotFoundError`` for an unusable
         # input path; run.py turns that into exit code 2.
         discovered = discover_documents(cfg.input_paths, cfg.recursive)
-        return self._normalized_paths(stored_docs) == self._normalized_paths(discovered)
+        if self._normalized_paths(stored_docs) != self._normalized_paths(discovered):
+            return "the set of input files differs"
+
+        stored_sha256: dict[str, str] = {}
+        for document in documents:
+            if not isinstance(document, dict) or not document.get("path"):
+                continue
+            digest = str(document.get("sha256") or "")
+            stored_sha256[self._path_key(document["path"])] = digest
+        if not stored_sha256 or any(not digest for digest in stored_sha256.values()):
+            # Older ``blocks.json`` without per-document digests: paths only.
+            return None
+        for path in discovered:
+            try:
+                digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+            except OSError:
+                return f"{path} cannot be read"
+            key = self._path_key(path)
+            if stored_sha256.get(key) != digest:
+                return f"{path} changed since blocks.json was written"
+        return None
 
     def _build_blocks(self, path: Path) -> tuple[list[Block], dict[str, Any]]:
         """Build ``blocks.json`` from ``cfg.input_paths`` and save it."""
@@ -304,7 +341,8 @@ class Pipeline:
         rebuild = bool(cfg.force or cfg.rebuild_blocks or not Path(path).exists())
         if not rebuild:
             blocks, meta = load_blocks(path)
-            if self._blocks_match_inputs(meta):
+            mismatch = self._blocks_mismatch(meta)
+            if mismatch is None:
                 self.logger.info("blocks loaded: %d block(s) from %s", len(blocks), path)
                 self._emit("blocks_loaded", blocks=len(blocks), path=str(path))
                 self.input_sha256 = str(meta.get("input_sha256") or "")
@@ -315,17 +353,19 @@ class Pipeline:
                 requested = ", ".join(str(item) for item in cfg.input_paths)
                 raise SystemExit(
                     f"cannot resume: {path} was built from different inputs "
-                    f"({self._describe_stored_inputs(meta)}), but this run asks for "
-                    f"{requested}; use --rebuild-blocks to rebuild it from these "
-                    "inputs (or --force to back the journal up and start over)"
+                    f"({self._describe_stored_inputs(meta)}) and is now stale "
+                    f"({mismatch}); this run asks for {requested}; use "
+                    "--rebuild-blocks to rebuild it from these inputs (or "
+                    "--force to back the journal up and start over)"
                 )
 
             self.logger.warning(
-                "%s was built from different inputs (%s) than the requested %s; "
-                "rebuilding it",
+                "%s was built from different inputs (%s) than the requested %s "
+                "and is stale (%s); rebuilding it",
                 path,
                 self._describe_stored_inputs(meta),
                 ", ".join(str(item) for item in cfg.input_paths),
+                mismatch,
             )
             self._emit(
                 "blocks_stale",
@@ -793,8 +833,9 @@ class Pipeline:
         except ValueError as exc:
             # ``build_user_prompt`` rejects an empty window / a missing central
             # block with ``ValueError``.  That is a data problem, not a model
-            # outage: fail this block and keep the run going.
-            self._count_call(summary, before)
+            # outage: fail this block and keep the run going.  No request was
+            # sent, so no model call is counted (``assumed=0``).
+            self._count_call(summary, before, assumed=0)
             self.logger.error("block %s: cannot build the prompt: %s", central, exc)
             self._emit("block_failed", block_id=central, error=str(exc))
             return True, str(exc)
@@ -978,7 +1019,13 @@ class Pipeline:
         # report "nothing to do" while silently leaving a hole in the journal.
         complete = next_index >= len(self.blocks) and not failed
         if next_index >= len(self.blocks):
-            state["processed"] = next_index
+            # ``processed`` also counts blocks re-processed by --retry-failed;
+            # never let the final flush lower it.
+            try:
+                processed = int(state.get("processed", 0) or 0)
+            except (TypeError, ValueError):
+                processed = 0
+            state["processed"] = max(processed, next_index)
         state["finished"] = bool(complete)
         if failed:
             self.logger.warning(

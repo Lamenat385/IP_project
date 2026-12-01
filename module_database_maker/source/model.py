@@ -84,14 +84,15 @@ def _json_spans(text: str) -> list[str]:
     """Balanced JSON-looking spans (objects and arrays) in ``text``, in order.
 
     String literals are respected, so a brace inside a JSON string does not
-    break the scan.  Spans are returned outermost-first in the order they
-    appear, which lets ``parse_response`` skip one broken payload and still
-    find a later valid array.
+    break the scan.  Every balanced pair is recorded, not only roots: a payload
+    nested inside an earlier unclosed brace (``{"oops": ... [{"records": ...}]``)
+    must still be offered to ``parse_response``.  Spans are ordered by their
+    start position, longest first at the same start, so the outermost payload
+    is tried before its inner parts.
     """
 
-    spans: list[str] = []
-    stack: list[str] = []
-    start = 0
+    pairs: list[tuple[int, int]] = []
+    stack: list[tuple[str, int]] = []
     in_string = False
     escaped = False
     for index, char in enumerate(text):
@@ -106,14 +107,23 @@ def _json_spans(text: str) -> list[str]:
         if char == '"':
             in_string = True
         elif char in "{[":
-            if not stack:
-                start = index
-            stack.append(char)
+            stack.append((char, index))
         elif char in "}]":
-            if stack:
-                stack.pop()
-                if not stack:
-                    spans.append(text[start:index + 1])
+            if not stack:
+                continue
+            opener, start = stack.pop()
+            if (opener == "{" and char != "}") or (opener == "[" and char != "]"):
+                # Mismatched brackets: everything opened so far is unusable.
+                stack.clear()
+                continue
+            pairs.append((start, index + 1))
+
+    pairs.sort(key=lambda pair: (pair[0], -(pair[1] - pair[0])))
+    spans: list[str] = []
+    for start, end in pairs:
+        span = text[start:end]
+        if span not in spans:
+            spans.append(span)
     return spans
 
 

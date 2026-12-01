@@ -790,6 +790,9 @@ def test_retry_failed_reprocesses_only_failed_blocks(tmp_path: Path):
     state = read_state(retry_cfg)
     assert state["failed_blocks"] == []
     assert state["finished"] is True
+    # ``processed`` counts the retried block on top of the three originals and
+    # must not be lowered by the final state flush.
+    assert state["processed"] == 4
 
     records = read_journal(retry_cfg)
     # The retried block is appended last, so ids stay sequential while the
@@ -1166,6 +1169,56 @@ def test_stale_blocks_with_resume_exit(tmp_path: Path):
     assert "--force" in message
 
 
+def test_edited_input_file_rebuilds_stale_blocks(tmp_path: Path, caplog):
+    cfg = make_config(tmp_path)
+    run_pipeline(replace(cfg, dry_run=True), RecordingExtractor())
+    blocks_path = Path(str(cfg.blocks_file))
+    before = blocks_path.read_text(encoding="utf-8")
+
+    document = Path(str(cfg.input_paths[0])) / "algebra_7.md"
+    document.write_text(
+        document.read_text(encoding="utf-8")
+        + "\nПризнак делимости на 11: число делится на 11, если разность сумм "
+        "цифр на чётных и нечётных местах делится на 11.\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
+        _, summary = run_pipeline(replace(cfg, dry_run=True), RecordingExtractor())
+
+    assert "stale" in caplog.text
+    assert "changed since blocks.json was written" in caplog.text
+    after = blocks_path.read_text(encoding="utf-8")
+    assert after != before
+    assert "делимости на 11" in after
+    assert summary.blocks_total >= 1
+
+
+def test_edited_input_file_makes_resume_refuse(tmp_path: Path):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor())
+
+    document = Path(str(cfg.input_paths[0])) / "algebra_7.md"
+    document.write_text(
+        document.read_text(encoding="utf-8") + "\nНовый абзац после прогона.\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    pipeline = Pipeline(
+        replace(cfg, resume=True), logging.getLogger(LOGGER_NAME), None, "20261201_120001"
+    )
+    pipeline.extractor = RecordingExtractor()
+    with pytest.raises(SystemExit) as excinfo:
+        pipeline.run()
+
+    message = str(excinfo.value)
+    assert "changed since blocks.json was written" in message
+    assert "--rebuild-blocks" in message
+    assert "--force" in message
+
+
 # --------------------------------------------------------------------------- #
 # 20. the empty streak counts empty replies, not rejected records
 # --------------------------------------------------------------------------- #
@@ -1233,3 +1286,25 @@ def test_prompt_value_error_fails_the_block_and_keeps_the_run_alive(tmp_path: Pa
     state = read_state(cfg)
     assert state["failed_blocks"] == ["B000002"]
     assert state["finished"] is False
+
+
+def test_a_prompt_failure_before_the_request_counts_no_model_call(tmp_path: Path):
+    class PromptBreakingExtractor:
+        """Fails like ``build_user_prompt`` raising before ``client.chat``."""
+
+        calls = 0
+
+        def ensure_model(self) -> None:
+            pass
+
+        def extract(self, window, central_id):  # noqa: ANN001
+            raise ValueError("empty window: no blocks to send")
+
+        def repair(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            raise AssertionError("a prompt failure must not trigger repair")
+
+    _, summary = run_pipeline(make_config(tmp_path), PromptBreakingExtractor())
+
+    assert summary.model_calls == 0
+    assert summary.errors == 3
+    assert summary.processed_blocks == 3

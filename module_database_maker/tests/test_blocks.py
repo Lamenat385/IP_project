@@ -481,6 +481,9 @@ def test_build_blocks_meta_follows_contract(tmp_path: Path, config_factory):
     assert meta["version"] == 1
     datetime.fromisoformat(meta["created_at"])
     assert meta["options"] == cfg.block_options().as_dict()
+    # The requested inputs are stored (absolute) so a later run can tell
+    # whether blocks.json was built from the same --input paths.
+    assert meta["input_paths"] == [str(Path(folder).absolute())]
     assert [entry["name"] for entry in meta["documents"]] == ["a_doc.md", "b_doc.md"]
     assert meta["documents"][0]["blocks"] == len([block for block in blocks if block.doc == "a_doc.md"])
     assert meta["documents"][1]["blocks"] == len([block for block in blocks if block.doc == "b_doc.md"])
