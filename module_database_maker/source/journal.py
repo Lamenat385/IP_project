@@ -2,7 +2,9 @@
 
 ``journal.jsonl`` holds one :class:`~.schema.Record` per line and is only ever
 appended to, with ``flush`` + ``os.fsync`` after every record (CONTRACT 6.4).
-A truncated trailing line left behind by a crash is skipped on load.
+A truncated trailing line left behind by a crash is skipped on load, and so is
+any line that is not valid UTF-8 (never kept with replacement characters); the
+id announced by a skipped tail line is not handed out again.
 """
 
 from __future__ import annotations
@@ -19,6 +21,8 @@ from .schema import Record, dedup_key
 
 _ID_RE = re.compile(r"^E(?P<number>\d+)$")
 _ID_TEMPLATE = "E{number:06d}"
+#: An ``"id": "E000123"`` fragment, used to keep ids monotonic past a broken tail.
+_RAW_ID_RE = re.compile(r'"id"\s*:\s*"E(?P<number>\d+)"')
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -80,7 +84,14 @@ class Journal:
     # -- loading -----------------------------------------------------------
 
     def load(self) -> None:
-        """Index the existing journal, skipping empty and malformed lines."""
+        """Index the existing journal, skipping empty and malformed lines.
+
+        The file is decoded strictly line by line: a line with invalid UTF-8 is
+        skipped (with a warning) instead of being kept with replacement
+        characters, which would poison both the text and its dedup key.  A
+        truncated tail is skipped too, but its ``"id"`` is still honoured so the
+        next record cannot reuse it.
+        """
         self._records = []
         self._keys = set()
         self._ids = set()
@@ -90,30 +101,50 @@ class Journal:
             return
 
         skipped = 0
-        # ``errors="replace"`` keeps a half-written UTF-8 tail from aborting the load.
-        with self._path.open("r", encoding="utf-8", errors="replace") as handle:
-            for line_number, line in enumerate(handle, start=1):
-                if not line.strip():
-                    continue
-                try:
-                    payload = json.loads(line)
-                    if not isinstance(payload, dict):
-                        raise ValueError("journal line is not a JSON object")
-                    record = Record.from_dict(payload)
-                    if not record.id:
-                        raise ValueError("journal line has an empty id")
-                except (json.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError) as exc:
-                    skipped += 1
-                    self._logger.warning(
-                        "journal: skipping malformed line %d in %s (%s)", line_number, self._path, exc
-                    )
-                    continue
-                self._records.append(record)
-                self._ids.add(record.id)
-                self._keys.add(dedup_key(record.summary, record.text))
-                match = _ID_RE.match(record.id)
-                if match:
-                    self._next_number = max(self._next_number, int(match.group("number")) + 1)
+        damaged_tail: bytes | None = None
+        for line_number, raw_line in enumerate(self._path.read_bytes().split(b"\n"), start=1):
+            if not raw_line.strip():
+                continue
+            damaged_tail = None
+            try:
+                line = raw_line.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                skipped += 1
+                damaged_tail = raw_line
+                self._logger.warning(
+                    "journal: skipping line %d in %s (invalid UTF-8: %s)",
+                    line_number,
+                    self._path,
+                    exc,
+                )
+                continue
+            try:
+                payload = json.loads(line)
+                if not isinstance(payload, dict):
+                    raise ValueError("journal line is not a JSON object")
+                record = Record.from_dict(payload)
+                if not record.id:
+                    raise ValueError("journal line has an empty id")
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError) as exc:
+                skipped += 1
+                damaged_tail = raw_line
+                self._logger.warning(
+                    "journal: skipping malformed line %d in %s (%s)", line_number, self._path, exc
+                )
+                continue
+            self._records.append(record)
+            self._ids.add(record.id)
+            self._keys.add(dedup_key(record.summary, record.text))
+            match = _ID_RE.match(record.id)
+            if match:
+                self._next_number = max(self._next_number, int(match.group("number")) + 1)
+
+        if damaged_tail is not None:
+            # The last line did not survive; its id (if it got that far) must
+            # not be handed out again.
+            match = _RAW_ID_RE.search(damaged_tail.decode("utf-8", errors="replace"))
+            if match:
+                self._next_number = max(self._next_number, int(match.group("number")) + 1)
 
         if skipped:
             self._logger.warning("journal: %d malformed line(s) skipped in %s", skipped, self._path)

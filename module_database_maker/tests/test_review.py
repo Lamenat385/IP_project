@@ -282,3 +282,98 @@ def test_empty_journal_reports_nothing_to_sample(tmp_path: Path, capsys):
     assert code == 1
     assert "journal is empty: nothing to sample" in out
     assert snapshot(tmp_path) == before
+
+
+def test_stats_on_empty_journal_returns_one_like_sampling(tmp_path: Path, capsys):
+    journal = tmp_path / "journal.jsonl"
+    journal.write_text("", encoding="utf-8")
+    blocks = write_blocks(tmp_path / "blocks.json")
+    before = snapshot(tmp_path)
+
+    stats_code = review.main(["--journal", str(journal), "--blocks", str(blocks), "--stats"])
+    stats_out = capsys.readouterr().out
+    sample_code = review.main(["--journal", str(journal), "--blocks", str(blocks)])
+    sample_out = capsys.readouterr().out
+
+    assert stats_code == sample_code == 1
+    assert "journal is empty" in stats_out
+    assert "journal is empty" in sample_out
+    assert "--journal" in stats_out
+    assert "--journal" in sample_out
+    assert "records: 0" not in stats_out
+    assert snapshot(tmp_path) == before
+
+
+def test_missing_journal_returns_one_for_stats_and_samples(tmp_path: Path, capsys):
+    blocks = write_blocks(tmp_path / "blocks.json")
+    missing = tmp_path / "nope.jsonl"
+
+    stats_code = review.main(["--journal", str(missing), "--blocks", str(blocks), "--stats"])
+    stats_out = capsys.readouterr().out
+    sample_code = review.main(["--journal", str(missing), "--blocks", str(blocks)])
+    sample_out = capsys.readouterr().out
+
+    assert stats_code == sample_code == 1
+    assert "journal not found" in stats_out
+    assert "journal not found" in sample_out
+    assert "--journal" in stats_out
+    assert "--journal" in sample_out
+
+
+def test_samples_are_numbered_with_a_one_based_ordinal(tmp_path: Path, capsys):
+    journal = write_journal(tmp_path / "journal.jsonl")
+    blocks = write_blocks(tmp_path / "blocks.json")
+
+    code = review.main(
+        ["--journal", str(journal), "--blocks", str(blocks), "--per-label", "2", "--seed", "42"]
+    )
+    out = capsys.readouterr().out
+
+    assert code == 0
+    # The "факт/закон" records sit at journal indices 3 and 4; the printed
+    # ordinals restart at 1 for each label instead of repeating the indices.
+    assert "1. [E000003]" in out
+    assert "2. [E000004]" in out
+    assert "3. [E000003]" not in out
+    assert "4. [E000004]" not in out
+
+
+# --------------------------------------------------------------------------- #
+# run.py startup errors (same CLI batch; test_run_cli.py is owned elsewhere)
+# --------------------------------------------------------------------------- #
+
+
+def test_run_returns_two_when_the_data_dir_is_unusable(tmp_path: Path, capsys):
+    import run as run_module
+
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    (input_dir / "book.md").write_text("# Книга\n\nАбзац текста книги.\n", encoding="utf-8")
+    data_dir = tmp_path / "data"
+    data_dir.write_text("not a directory", encoding="utf-8")
+
+    code = run_module.main(["--input", str(input_dir), "--data-dir", str(data_dir)])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "error:" in captured.err
+    assert str(data_dir) in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_run_startup_error_prints_a_traceback_only_in_debug(tmp_path: Path, capsys):
+    import run as run_module
+
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    data_dir = tmp_path / "data"
+    data_dir.write_text("not a directory", encoding="utf-8")
+
+    code = run_module.main(
+        ["--input", str(input_dir), "--data-dir", str(data_dir), "--log-level", "DEBUG"]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "error:" in captured.err
+    assert "Traceback" in captured.err

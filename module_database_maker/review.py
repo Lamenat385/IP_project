@@ -172,8 +172,8 @@ def sample_records(
         chosen.sort(key=lambda item: item[0])
 
         print(f"=== {label}: {len(group)} record(s), showing {len(chosen)} ===")
-        for number, (index, record) in enumerate(chosen, start=1):
-            print_record(index + 1, record, blocks.get(record.block_id))
+        for number, (_index, record) in enumerate(chosen, start=1):
+            print_record(number, record, blocks.get(record.block_id))
             print()
         printed_any = True
 
@@ -227,13 +227,16 @@ def main(argv: list[str] | None = None) -> int:
     print(f"blocks:  {args.blocks} ({len(blocks)} block(s))")
     print()
 
+    # Both --stats and sampling treat a missing/empty journal the same way:
+    # exit code 1 with an actionable message.
+    if not records:
+        print(f"journal is empty: nothing to sample ({args.journal})")
+        print("run `python run.py` first, or pass --journal PATH")
+        return 1
+
     if args.stats:
         print_stats(records)
         return 0
-
-    if not records:
-        print("journal is empty: nothing to sample")
-        return 1
 
     sample_records(records, blocks, args.per_label, args.seed)
     return 0

@@ -7,14 +7,15 @@ Usage (from ``module_database_maker/``)::
     python run.py --resume
 
 Exit codes: ``0`` - success, ``1`` - at least one block failed after the
-model retries, ``2`` - the model/input is unusable or a run had to be refused
-(unfinished journal without ``--resume``/``--force``), ``130`` - interrupted
-with Ctrl+C.
+model retries, ``2`` - the model/input is unusable, the data or log directories
+cannot be created, or a run had to be refused (unfinished journal without
+``--resume``/``--force``), ``130`` - interrupted with Ctrl+C.
 """
 
 from __future__ import annotations
 
 import sys
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -27,12 +28,22 @@ from source.pipeline import Pipeline
 def main(argv: list[str] | None = None) -> int:
     """Parse arguments, run the pipeline and translate the outcome to a code."""
     cfg = parse_args(argv)
-    cfg.ensure_dirs()
 
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
     log_dir = cfg.log_dir
     assert log_dir is not None
-    logger, events = setup_logging(log_dir, run_id, cfg.log_level)
+    try:
+        cfg.ensure_dirs()
+        logger, events = setup_logging(log_dir, run_id, cfg.log_level)
+    except OSError as exc:
+        # Unusable data/log directories (a data dir that is a file, missing
+        # permissions, ...) are a startup problem, not a crash.
+        print(f"error: cannot prepare output directories: {exc}", file=sys.stderr)
+        print(f"       data dir: {cfg.data_dir}", file=sys.stderr)
+        print(f"       log dir:  {log_dir}", file=sys.stderr)
+        if str(getattr(cfg, "log_level", "")).upper() == "DEBUG":
+            traceback.print_exc()
+        return 2
 
     log_file = (log_dir / f"run_{run_id}.log").resolve()
     events_file = (log_dir / f"events_{run_id}.jsonl").resolve()

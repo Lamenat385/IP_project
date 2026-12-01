@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 from datetime import datetime
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from source.blocks import (
+    _parse_units,
     build_blocks,
     discover_documents,
     estimate_tokens,
@@ -588,3 +590,114 @@ def test_load_blocks_rejects_broken_files(tmp_path: Path, payload: str):
     target = _write(tmp_path / "blocks.json", payload)
     with pytest.raises(ValueError):
         load_blocks(target)
+
+
+# --------------------------------------------------------------------------- #
+# Unique document names and content-less documents
+# --------------------------------------------------------------------------- #
+
+
+def test_duplicate_file_names_are_made_unique(tmp_path: Path, config_factory):
+    folder = tmp_path / "input"
+    (folder / "a").mkdir(parents=True)
+    (folder / "b").mkdir()
+    _write(folder / "a" / "x.md", "# Книга А\n\n" + _paragraph("альфа") + "\n")
+    _write(folder / "b" / "x.md", "# Книга Б\n\n" + _paragraph("бета") + "\n")
+
+    cfg = config_factory(
+        recursive=True,
+        target_tokens=100,
+        min_block_tokens=50,
+        max_block_tokens=120,
+        chars_per_token=1.0,
+    )
+    blocks, meta = build_blocks([folder], cfg)
+
+    names = [entry["name"] for entry in meta["documents"]]
+    assert len(names) == 2
+    assert len(set(names)) == 2, f"document names must be unique: {names}"
+    # The first file keeps its name, the later one gets its parent folder.
+    assert "x.md" in names
+    assert "b/x.md" in names
+    assert {block.doc for block in blocks} == set(names)
+
+    for name in names:
+        assert any(block.doc == name for block in blocks), f"{name} produced no blocks"
+
+    # No context window may straddle the two documents.
+    for index in range(len(blocks)):
+        window = window_for(blocks, index, 2)
+        assert len({block.doc for block in window}) == 1, f"window at {index} mixes documents"
+
+    # "альфа" and "бета" live in different documents and different windows.
+    alpha = _block_with(blocks, "альфа-1")
+    beta = _block_with(blocks, "бета-1")
+    assert alpha.doc != beta.doc
+
+
+def test_heading_only_document_produces_no_blocks(tmp_path: Path, config_factory, caplog):
+    folder = tmp_path / "input"
+    folder.mkdir()
+    _write(folder / "headings.md", "# A\n\n## B\n")
+    _write(folder / "real.md", "# Книга\n\n" + _sentence("реальная") + "\n")
+    cfg = config_factory(
+        target_tokens=100, min_block_tokens=50, max_block_tokens=120, chars_per_token=1.0
+    )
+
+    with caplog.at_level(logging.WARNING, logger="dbmaker"):
+        blocks, meta = build_blocks([folder], cfg)
+
+    by_name = {entry["name"]: entry for entry in meta["documents"]}
+    assert list(by_name) == ["headings.md", "real.md"]
+    assert by_name["headings.md"]["blocks"] == 0
+    assert by_name["headings.md"]["chars"] == len("# A\n\n## B\n")
+    assert by_name["real.md"]["blocks"] == 1
+
+    # Blocks are numbered without a gap even though the first document is empty.
+    assert [block.id for block in blocks] == ["B000001"]
+    assert [block.order for block in blocks] == [1]
+    assert blocks[0].doc == "real.md"
+    assert blocks[0].text.strip()
+
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert "headings.md" in messages
+    assert "no content" in messages
+
+
+def test_only_content_less_documents_build_an_empty_block_list(tmp_path: Path, config_factory):
+    folder = tmp_path / "input"
+    folder.mkdir()
+    _write(folder / "headings.md", "# A\n\n## B\n")
+    _write(folder / "rules.md", "---\n\n***\n")
+    cfg = config_factory(
+        target_tokens=100, min_block_tokens=50, max_block_tokens=120, chars_per_token=1.0
+    )
+
+    blocks, meta = build_blocks([folder], cfg)
+
+    assert blocks == []
+    assert [entry["name"] for entry in meta["documents"]] == ["headings.md", "rules.md"]
+    assert [entry["blocks"] for entry in meta["documents"]] == [0, 0]
+
+
+@pytest.mark.parametrize("char", ["`", "~"])
+def test_four_char_fence_keeps_three_char_line_inside(char: str):
+    opener = char * 4
+    inner = char * 3
+    fence = f"{opener}markdown\n{inner}python\nprint('ok')\n{inner}\n{opener}"
+    text = "# Код\n\n" + fence + "\n\n" + _paragraph("после кода") + "\n"
+
+    units = _parse_units(text)
+    fences = [unit for unit in units if unit.kind == "fence"]
+
+    assert len(fences) == 1, "a 3-character line must not close a 4-character fence"
+    unit = fences[0]
+    # The unit starts at the glued heading and covers the whole fence, closer included.
+    assert text[unit.start:unit.end] == "# Код\n\n" + fence + "\n"
+
+    blocks = split_documents(
+        [SourceDocument(path="x.md", name="book.md", text=text)], OPTIONS
+    )
+    offset = text.index(fence)
+    containing = [block for block in blocks if block.char_start <= offset < block.char_end]
+    assert len(containing) == 1

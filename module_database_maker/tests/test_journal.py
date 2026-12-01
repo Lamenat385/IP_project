@@ -127,7 +127,8 @@ def test_load_skips_blank_and_malformed_lines(tmp_path: Path, caplog):
     journal.close()
 
     assert [record.id for record in journal.records] == ["E000001", "E000002"]
-    assert journal.next_id() == "E000003"
+    # The skipped tail announced E000003, so that id must not be reused.
+    assert journal.next_id() == "E000004"
     messages = "\n".join(record.getMessage() for record in caplog.records)
     assert "skipping malformed line" in messages
 
@@ -144,19 +145,82 @@ def test_truncated_trailing_line_is_tolerated_and_append_recovers(tmp_path: Path
     reloaded = Journal(path)
     reloaded.load()
     assert [record.id for record in reloaded.records] == ["E000001"]
-    assert reloaded.next_id() == "E000002"
+    # The truncated tail already announced E000099: keep ids monotonic.
+    assert reloaded.next_id() == "E000100"
 
     fresh = _record(summary="После падения", text="Запись, добавленная после обрыва файла.", record_id="")
     reloaded.append(fresh)
     reloaded.close()
 
-    assert fresh.id == "E000002"
+    assert fresh.id == "E000100"
     assert path.read_text(encoding="utf-8").endswith("\n")
 
     third = Journal(path)
     third.load()
-    assert [record.id for record in third.records] == ["E000001", "E000002"]
+    assert [record.id for record in third.records] == ["E000001", "E000100"]
     third.close()
+
+
+def test_load_skips_invalid_utf8_lines(tmp_path: Path, caplog):
+    path = tmp_path / "journal.jsonl"
+    good_one = json.dumps(_record(record_id="E000001").as_dict(), ensure_ascii=False).encode("utf-8")
+    good_two = json.dumps(
+        _record(summary="Второе", text="Второй текст записи журнала.", record_id="E000002").as_dict(),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    path.write_bytes(good_one + b"\n" + b'\xff\xfe{"broken": true}\n' + good_two + b"\n")
+
+    journal = Journal(path)
+    with caplog.at_level(logging.WARNING, logger="dbmaker"):
+        journal.load()
+    journal.close()
+
+    assert [record.id for record in journal.records] == ["E000001", "E000002"]
+    assert journal.next_id() == "E000003"
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert "line 2" in messages
+    assert "UTF-8" in messages
+    # No replacement characters leak into the surviving records.
+    assert all("\ufffd" not in record.text for record in journal.records)
+
+
+def test_next_id_skips_the_id_of_a_skipped_tail(tmp_path: Path):
+    path = tmp_path / "journal.jsonl"
+    journal = Journal(path)
+    journal.append(_record(record_id="E000001"))
+    journal.close()
+
+    with path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write('{"id": "E000007", "label": "факт/закон"')
+
+    reloaded = Journal(path)
+    reloaded.load()
+    assert [record.id for record in reloaded.records] == ["E000001"]
+    assert reloaded.next_id() == "E000008"
+    reloaded.close()
+
+
+def test_append_after_invalid_utf8_tail_keeps_the_file_loadable(tmp_path: Path):
+    path = tmp_path / "journal.jsonl"
+    good = json.dumps(_record(record_id="E000001").as_dict(), ensure_ascii=False).encode("utf-8")
+    # Second line: a half-written UTF-8 sequence without a trailing newline.
+    path.write_bytes(good + b"\n" + b'{"id": "E000002", "text": "\xd0')
+
+    journal = Journal(path)
+    journal.load()
+    fresh = _record(
+        summary="После обрыва", text="Другая запись после повреждённого хвоста.", record_id=""
+    )
+    journal.append(fresh)
+    journal.close()
+
+    assert fresh.id == "E000003"
+    assert path.read_bytes().endswith(b"\n")
+
+    reloaded = Journal(path)
+    reloaded.load()
+    reloaded.close()
+    assert [record.id for record in reloaded.records] == ["E000001", "E000003"]
 
 
 # --------------------------------------------------------------------------- #

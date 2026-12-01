@@ -5,6 +5,20 @@ the whole input folder but a block never spans two documents (CONTRACT 2, 5.1).
 Block text is always an exact slice of the (newline-normalized) source text, so
 ``doc_text[block.char_start:block.char_end] == block.text`` holds for the
 original file, including sections of a combined ``converted.md``.
+
+Document names are made unique per build, because ``Block.doc`` is only a name
+and :func:`window_for` groups blocks by it.  When two discovered files share a
+file name (``a/x.md`` and ``b/x.md`` with ``--recursive``, or two sections of
+one ``converted.md`` with the same ``<!-- source: ... -->`` marker), the first
+document keeps its name and every later one is renamed deterministically by
+prefixing its parent folder (``b/x.md``).  If that still collides, more parent
+components are added (``parent/b/x.md``) and, as a last resort, a numeric
+suffix (``x.md (2)``, ``x.md (3)``, ...).  The name is applied before splitting,
+so ``Block.doc``, the ``documents`` meta and journal positions all agree.
+
+A document whose text holds nothing but headings, rules and whitespace has no
+content and therefore produces no blocks at all; it is still listed in the
+``documents`` meta with ``"blocks": 0``.
 """
 
 from __future__ import annotations
@@ -12,6 +26,7 @@ from __future__ import annotations
 import bisect
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -39,6 +54,8 @@ _SENTENCE_RE = re.compile(r"[.!?…]+[\"'»)\]]*[ \t]+")
 _HARD_SPLIT_BACKOFF = 0.2
 
 _ID_TEMPLATE = "B{order:06d}"
+
+_LOGGER = logging.getLogger("dbmaker")
 
 
 @dataclass
@@ -188,6 +205,56 @@ def _normalize_text(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _parent_components(document: SourceDocument) -> list[str]:
+    """Return the document's parent folder names, nearest first."""
+    components: list[str] = []
+    current = Path(document.path).parent
+    while True:
+        if current.name:
+            components.append(current.name)
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    return components
+
+
+def _disambiguate_name(document: SourceDocument, taken: set[str]) -> str:
+    """Return a unique name for a duplicate document (see the module docstring)."""
+    name = document.name
+    components = _parent_components(document)
+    for depth in range(1, len(components) + 1):
+        candidate = "/".join(components[:depth][::-1] + [name])
+        if candidate not in taken:
+            return candidate
+
+    base = "/".join(components[::-1] + [name]) if components else name
+    suffix = 2
+    while f"{base} ({suffix})" in taken:
+        suffix += 1
+    return f"{base} ({suffix})"
+
+
+def _unique_document_names(documents: Sequence[SourceDocument]) -> None:
+    """Rename later duplicates so every ``doc`` name identifies one document.
+
+    The first document with a given name keeps it; later ones get their parent
+    folder(s) prefixed and, if that is still taken, a numeric suffix.  Original
+    names always stay reserved, so a renamed document can never shadow the
+    first document that legitimately keeps a name.
+    """
+    reserved = {document.name for document in documents}
+    assigned: set[str] = set()
+    seen: set[str] = set()
+    for document in documents:
+        if document.name not in seen:
+            seen.add(document.name)
+            assigned.add(document.name)
+            continue
+        document.name = _disambiguate_name(document, reserved | assigned)
+        assigned.add(document.name)
+
+
 def load_documents(inputs: Sequence[Path], recursive: bool = False) -> list[SourceDocument]:
     """Read every document as UTF-8 (BOM stripped, newlines normalized)."""
     documents: list[SourceDocument] = []
@@ -220,6 +287,7 @@ def load_documents(inputs: Sequence[Path], recursive: bool = False) -> list[Sour
                 )
             )
 
+    _unique_document_names(documents)
     documents.sort(key=lambda doc: (doc.name.casefold(), doc.name))
     return documents
 
@@ -303,11 +371,14 @@ def _parse_units(text: str) -> list[_Unit]:
 
         fence = _FENCE_RE.match(raw)
         if fence:
-            char = fence.group("fence")[0]
+            marker = fence.group("fence")
+            char = marker[0]
+            # Only a run of at least the opening length closes the fence, so a
+            # 3-backtick line inside a 4-backtick fence stays inside it.
+            closing_re = re.compile(rf"^[ \t]{{0,3}}{re.escape(char)}{{{len(marker)},}}")
             closing = index + 1
             while closing < total:
-                candidate = lines[closing].raw.strip()
-                if candidate.startswith(char * 3):
+                if closing_re.match(lines[closing].raw):
                     closing += 1
                     break
                 closing += 1
@@ -462,6 +533,18 @@ def _group_pieces(
     return groups
 
 
+def _piece_has_content(text: str, start: int, end: int) -> bool:
+    """True when the slice holds something besides headings, rules and blanks."""
+    for line in text[start:end].splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _HEADING_RE.match(line) or _RULE_RE.match(line):
+            continue
+        return True
+    return False
+
+
 def _split_document(document: SourceDocument, first_order: int, options: BlockOptions) -> list[Block]:
     """Split one document into blocks numbered from ``first_order + 1``."""
     text = document.text
@@ -477,9 +560,16 @@ def _split_document(document: SourceDocument, first_order: int, options: BlockOp
     for unit in units:
         pieces.extend(_expand_unit(text, unit, max_chars))
 
+    # Heading/rule-only slices carry no knowledge: never hand them to the model.
+    pieces = [piece for piece in pieces if _piece_has_content(text, piece.start, piece.end)]
     if not pieces:
-        # Document made only of headings / rules / whitespace: keep it whole.
-        pieces = [_Piece(start=0, end=len(text), heading_path=())]
+        # Document made only of headings / rules / whitespace: it has no
+        # content, so it yields zero blocks instead of a heading-only block.
+        _LOGGER.warning(
+            "document %s has no content (only headings/rules/whitespace); producing no blocks",
+            document.name,
+        )
+        return []
 
     groups = _group_pieces(pieces, options)
 
