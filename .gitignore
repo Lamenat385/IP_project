@@ -20,6 +20,9 @@ converted.md
 converted.txt
 module_pdf2md/nikolskiy._matan_1.md
 
+# module_database_maker generated data (journal, blocks, logs)
+module_database_maker/data/
+
 # Source documents (kept locally, not committed),
 # except PDFs placed in docs/ (e.g. project documentation)
 *.pdf
