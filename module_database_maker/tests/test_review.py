@@ -1,0 +1,284 @@
+"""Tests for the read-only review CLI (CONTRACT 6.10).
+
+The journal and the blocks file are written by hand in ``tmp_path``; ``review``
+must never call Ollama, never write anything and print a stable sample for a
+fixed seed.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import review
+
+BLOCKS: list[dict] = [
+    {
+        "id": "B000001",
+        "order": 1,
+        "doc": "algebra_7.md",
+        "heading_path": ["Глава 1", "Делимость"],
+        "char_start": 0,
+        "char_end": 180,
+        "line_start": 1,
+        "line_end": 4,
+        "tokens_est": 55,
+        "text": (
+            "# Глава 1. Делимость\n\n"
+            "Число делится на 3 тогда и только тогда, когда сумма его цифр "
+            "делится на 3. Этот признак позволяет быстро проверять большие "
+            "числа без деления в столбик."
+        ),
+    },
+    {
+        "id": "B000002",
+        "order": 2,
+        "doc": "algebra_7.md",
+        "heading_path": ["Глава 1", "Делимость"],
+        "char_start": 180,
+        "char_end": 400,
+        "line_start": 5,
+        "line_end": 8,
+        "tokens_est": 60,
+        "text": (
+            "Признак делимости на 9: число делится на 9, если сумма его цифр "
+            "делится на 9. Аналогично формулируется признак делимости на 4 "
+            "по двум последним цифрам числа."
+        ),
+    },
+    {
+        "id": "B000003",
+        "order": 3,
+        "doc": "geometry_8.md",
+        "heading_path": ["Глава 2", "Треугольники"],
+        "char_start": 0,
+        "char_end": 170,
+        "line_start": 1,
+        "line_end": 4,
+        "tokens_est": 50,
+        "text": (
+            "# Глава 2. Треугольники\n\n"
+            "Сумма углов треугольника равна 180 градусам. В равнобедренном "
+            "треугольнике углы при основании равны, а медиана к основанию "
+            "является биссектрисой и высотой."
+        ),
+    },
+    {
+        "id": "B000004",
+        "order": 4,
+        "doc": "physics_9.md",
+        "heading_path": ["Глава 3", "Плотность"],
+        "char_start": 0,
+        "char_end": 190,
+        "line_start": 1,
+        "line_end": 4,
+        "tokens_est": 58,
+        "text": (
+            "# Глава 3. Плотность\n\n"
+            "Плотность вещества равна отношению массы тела к его объёму. "
+            "Плотность воды при 4 градусах Цельсия равна 1000 кг/м3. "
+            "Формула плотности записывается как rho = m / V."
+        ),
+    },
+]
+
+#: ``(id, label, summary, text, block_id)`` - five records over four blocks.
+RECORDS: list[tuple[str, str, str, str, str]] = [
+    (
+        "E000001",
+        "численный факт",
+        "Плотность воды при 4 градусах",
+        "Плотность воды при 4 градусах Цельсия равна 1000 кг/м3.",
+        "B000004",
+    ),
+    (
+        "E000002",
+        "численный факт",
+        "Сумма углов треугольника",
+        "Сумма углов треугольника равна 180 градусам.",
+        "B000003",
+    ),
+    (
+        "E000003",
+        "факт/закон",
+        "Признак делимости на три",
+        "Число делится на 3 тогда и только тогда, когда сумма его цифр делится на 3.",
+        "B000001",
+    ),
+    (
+        "E000004",
+        "факт/закон",
+        "Признак делимости на девять",
+        "Число делится на 9, если сумма его цифр делится на 9.",
+        "B000002",
+    ),
+    (
+        "E000005",
+        "умение",
+        "Проверять делимость без деления в столбик",
+        "Применять признак делимости на 3 для быстрой проверки больших чисел.",
+        "B000001",
+    ),
+]
+
+
+def write_blocks(path: Path) -> Path:
+    payload = {
+        "version": 1,
+        "created_at": "2026-12-01T12:00:00+00:00",
+        "input_sha256": "0" * 64,
+        "documents": [
+            {"name": "algebra_7.md", "path": "input/algebra_7.md", "sha256": "a" * 64,
+             "chars": 400, "blocks": 2},
+            {"name": "geometry_8.md", "path": "input/geometry_8.md", "sha256": "b" * 64,
+             "chars": 170, "blocks": 1},
+            {"name": "physics_9.md", "path": "input/physics_9.md", "sha256": "c" * 64,
+             "chars": 190, "blocks": 1},
+        ],
+        "options": {
+            "target_tokens": 100,
+            "min_tokens": 50,
+            "max_tokens": 200,
+            "chars_per_token": 3.3,
+        },
+        "blocks": BLOCKS,
+    }
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    return path
+
+
+def write_journal(path: Path) -> Path:
+    positions = {
+        block["id"]: {
+            "doc": block["doc"],
+            "heading_path": block["heading_path"],
+            "char_start": block["char_start"],
+            "char_end": block["char_end"],
+            "line_start": block["line_start"],
+            "line_end": block["line_end"],
+        }
+        for block in BLOCKS
+    }
+    lines = []
+    for record_id, label, summary, text, block_id in RECORDS:
+        payload = {
+            "id": record_id,
+            "label": label,
+            "summary": summary,
+            "text": text,
+            "block_id": block_id,
+            "position": positions[block_id],
+            "run_id": "20261201_120000",
+            "prompt_version": "1",
+            "created_at": "2026-12-01T12:04:11+00:00",
+        }
+        lines.append(json.dumps(payload, ensure_ascii=False))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return path
+
+
+def snapshot(root: Path) -> dict[str, tuple[int, bytes]]:
+    """mtime + bytes of every file below ``root``."""
+
+    return {
+        str(path.relative_to(root)): (path.stat().st_mtime_ns, path.read_bytes())
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_stats_prints_label_counts_and_lengths(tmp_path: Path, capsys):
+    journal = write_journal(tmp_path / "journal.jsonl")
+    blocks = write_blocks(tmp_path / "blocks.json")
+
+    code = review.main(
+        ["--journal", str(journal), "--blocks", str(blocks), "--stats"]
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert f"journal: {journal} (5 record(s))" in out
+    assert "records: 5" in out
+    assert "численный факт: 2" in out
+    assert "факт/закон: 2" in out
+    assert "умение: 1" in out
+    assert "text length: min=" in out
+    assert "summary length: min=" in out
+    assert "records per document:" in out
+    assert "algebra_7.md: 3" in out
+    assert "geometry_8.md: 1" in out
+    assert "physics_9.md: 1" in out
+
+
+def test_per_label_sampling_is_stable_and_writes_nothing(tmp_path: Path, capsys):
+    journal = write_journal(tmp_path / "journal.jsonl")
+    blocks = write_blocks(tmp_path / "blocks.json")
+    before = snapshot(tmp_path)
+
+    args = ["--journal", str(journal), "--blocks", str(blocks), "--per-label", "2",
+            "--seed", "42"]
+
+    assert review.main(args) == 0
+    first = capsys.readouterr().out
+    assert review.main(args) == 0
+    second = capsys.readouterr().out
+
+    assert first == second
+    assert "=== численный факт: 2 record(s), showing 2 ===" in first
+    assert "=== факт/закон: 2 record(s), showing 2 ===" in first
+    assert "=== умение: 1 record(s), showing 1 ===" in first
+    assert "[E000001]" in first
+    assert "block:    B000004" in first
+    assert "block text (" in first
+    assert "<block not found in blocks.json>" not in first
+
+    assert snapshot(tmp_path) == before
+
+
+def test_per_label_limit_caps_the_sample(tmp_path: Path, capsys):
+    journal = write_journal(tmp_path / "journal.jsonl")
+    blocks = write_blocks(tmp_path / "blocks.json")
+    before = snapshot(tmp_path)
+
+    code = review.main(
+        ["--journal", str(journal), "--blocks", str(blocks), "--per-label", "1",
+         "--seed", "42"]
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "=== численный факт: 2 record(s), showing 1 ===" in out
+    assert "=== умение: 1 record(s), showing 1 ===" in out
+    assert snapshot(tmp_path) == before
+
+
+def test_missing_journal_prints_a_clear_message(tmp_path: Path, capsys):
+    blocks = write_blocks(tmp_path / "blocks.json")
+    missing = tmp_path / "journal.jsonl"
+    assert not missing.exists()
+
+    code = review.main(["--journal", str(missing), "--blocks", str(blocks), "--stats"])
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert f"journal not found: {missing}" in out
+    assert "run `python run.py` first" in out
+    assert "--journal" in out
+
+
+def test_empty_journal_reports_nothing_to_sample(tmp_path: Path, capsys):
+    journal = tmp_path / "journal.jsonl"
+    journal.write_text("", encoding="utf-8")
+    blocks = write_blocks(tmp_path / "blocks.json")
+    before = snapshot(tmp_path)
+
+    code = review.main(["--journal", str(journal), "--blocks", str(blocks)])
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "journal is empty: nothing to sample" in out
+    assert snapshot(tmp_path) == before

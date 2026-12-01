@@ -1,0 +1,751 @@
+"""Integration tests for the sequential extraction pipeline (CONTRACT 5.2/5.3, 6.8).
+
+Every test runs fully offline: a :class:`RecordingExtractor` stands in for the
+Ollama client, all paths point inside ``tmp_path`` and the source documents are
+tiny synthetic ``.md`` files (ASCII + Cyrillic) written by the fixture.
+
+Three one-block documents give exactly three blocks, which keeps the journal
+ids, the ``state.json`` indices and the resume behaviour easy to assert.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from source.blocks import load_blocks
+from source.config import Config
+from source.journal import StateStore
+from source.model import ModelError, ModelReply
+from source.pipeline import Pipeline
+from source.prompts import PROMPT_VERSION, build_repair_prompt, build_user_prompt
+from source.schema import Block, ModelRecord
+
+#: Logger used by the pipeline in these tests.  It is deliberately *not* called
+#: ``dbmaker`` so pytest's ``caplog`` keeps working even after another suite
+#: reconfigured that logger (``logging_setup`` sets ``propagate = False``).
+LOGGER_NAME = "pipeline.integration"
+
+#: One short paragraph per document -> one block per document.
+DOCUMENTS: dict[str, list[str]] = {
+    "algebra_7.md": [
+        "# Глава 1. Делимость",
+        "Число делится на 3 тогда и только тогда, когда сумма его цифр "
+        "делится на 3. Признак делимости на 9 формулируется так: число "
+        "делится на 9, если сумма его цифр делится на 9.",
+    ],
+    "geometry_8.md": [
+        "# Глава 2. Треугольники",
+        "Сумма углов треугольника равна 180 градусам. В равнобедренном "
+        "треугольнике углы при основании равны, а медиана, проведённая к "
+        "основанию, является биссектрисой и высотой.",
+    ],
+    "physics_9.md": [
+        "# Глава 3. Плотность",
+        "Плотность вещества равна отношению массы тела к его объёму. "
+        "Плотность воды при 4 градусах Цельсия равна 1000 кг/м3. Формула "
+        "плотности записывается как rho = m / V.",
+    ],
+}
+
+#: Two blocks in one document (the second window contains the first block), so a
+#: record copied from the first block into the second one is *grounded* and can
+#: only be caught by the duplicate rule.
+DUPLICATE_DOCUMENTS: dict[str, list[str]] = {
+    "algebra_7.md": [
+        "# Глава 1. Делимость",
+        "Число делится на 3 тогда и только тогда, когда сумма его цифр "
+        "делится на 3. Этот признак позволяет быстро проверять большие числа "
+        "без деления в столбик, что особенно удобно при работе с "
+        "многозначными числами.",
+        "Признак делимости на 9: число делится на 9, если сумма его цифр "
+        "делится на 9. Аналогично формулируется признак делимости на 3, "
+        "только сумма цифр должна делиться на 3, а не на 9.",
+        "Признак делимости на 4: число делится на 4, если две его последние "
+        "цифры образуют число, которое делится на 4. Например, число 1312 "
+        "делится на 4, потому что 12 делится на 4.",
+    ],
+    "geometry_8.md": [
+        "# Глава 2. Треугольники",
+        "Сумма углов треугольника равна 180 градусам. В равнобедренном "
+        "треугольнике углы при основании равны, а медиана, проведённая к "
+        "основанию, является биссектрисой и высотой.",
+    ],
+}
+
+
+# --------------------------------------------------------------------------- #
+# helpers / fixture
+# --------------------------------------------------------------------------- #
+
+
+def write_documents(base: Path, documents: dict[str, list[str]]) -> Path:
+    """Write ``name -> paragraphs`` as UTF-8 ``.md`` files under ``base``."""
+
+    base.mkdir(parents=True, exist_ok=True)
+    for name, paragraphs in documents.items():
+        (base / name).write_text(
+            "\n\n".join(paragraphs) + "\n", encoding="utf-8", newline="\n"
+        )
+    return base
+
+
+def make_config(
+    tmp_path: Path,
+    documents: dict[str, list[str]] | None = None,
+    **overrides: object,
+) -> Config:
+    """Config with every path inside ``tmp_path`` and small blocks."""
+
+    input_dir = write_documents(tmp_path / "input", documents or DOCUMENTS)
+    options: dict[str, object] = {
+        "input_paths": [input_dir],
+        "data_dir": tmp_path / "data",
+        "log_dir": tmp_path / "data" / "logs",
+        "target_tokens": 100,
+        "min_block_tokens": 50,
+        "max_block_tokens": 200,
+        "repair_attempts": 1,
+        "empty_streak_warn": 5,
+    }
+    options.update(overrides)
+    return Config(**options)
+
+
+def central_block(window: list[Block], central_id: str) -> Block:
+    for block in window:
+        if block.id == central_id:
+            return block
+    raise AssertionError(f"central block {central_id} is not in the window")
+
+
+class RecordingExtractor:
+    """Offline stand-in for :class:`source.model.Extractor`.
+
+    ``handler(kind, central_id, window, invalid) -> list[ModelRecord]`` decides
+    the answer; it may raise :class:`~source.model.ModelError` to emulate a dead
+    model.  Every request is recorded (with the exact prompt) in ``requests``.
+    """
+
+    def __init__(self, handler=None) -> None:
+        self._seen = 0
+        self.calls = 0
+        self.ensure_calls = 0
+        self.requests: list[dict[str, object]] = []
+        self.handler = handler or self._default
+
+    def _default(self, kind, central_id, window, invalid):  # noqa: ANN001
+        block = central_block(window, central_id)
+        self._seen += 1
+        return [
+            ModelRecord(
+                label="факт/закон",
+                summary=f"Знание номер {self._seen}",
+                text=block.text.strip(),
+                block_id=central_id,
+            )
+        ]
+
+    def ensure_model(self) -> None:
+        self.ensure_calls += 1
+
+    def extract(self, window, central_id):
+        return self._call("extract", window, central_id, None, ())
+
+    def repair(self, window, central_id, invalid, issues):
+        return self._call("repair", window, central_id, invalid, issues)
+
+    def _call(self, kind, window, central_id, invalid, issues):
+        self.calls += 1
+        if kind == "extract":
+            prompt = build_user_prompt(window, central_id)
+        else:
+            prompt = build_repair_prompt(window, central_id, invalid, issues)
+        self.requests.append(
+            {
+                "kind": kind,
+                "central_id": central_id,
+                "window_ids": [block.id for block in window],
+                "prompt": prompt,
+            }
+        )
+        records = self.handler(kind, central_id, list(window), invalid)
+        return ModelReply(records=list(records), raw=f"fake {kind}")
+
+
+def run_pipeline(
+    cfg: Config, extractor: RecordingExtractor, run_id: str = "20261201_120000"
+):
+    """Run a fresh :class:`Pipeline` with ``extractor`` injected."""
+
+    pipeline = Pipeline(cfg, logging.getLogger(LOGGER_NAME), None, run_id)
+    pipeline.extractor = extractor
+    return pipeline, pipeline.run()
+
+
+def read_journal(cfg: Config) -> list[dict]:
+    path = cfg.journal_file
+    assert path is not None
+    if not Path(path).exists():
+        return []
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
+
+
+def read_state(cfg: Config) -> dict:
+    path = cfg.state_file
+    assert path is not None
+    state = StateStore.load(Path(path))
+    assert state is not None
+    return state
+
+
+@pytest.fixture
+def cfg(tmp_path: Path) -> Config:
+    return make_config(tmp_path)
+
+
+# --------------------------------------------------------------------------- #
+# 1. happy path
+# --------------------------------------------------------------------------- #
+
+
+def test_happy_path_writes_journal_snapshot_and_state(cfg: Config):
+    extractor = RecordingExtractor()
+    _, summary = run_pipeline(cfg, extractor)
+
+    assert summary.blocks_total == 3
+    assert summary.processed_blocks == 3
+    assert summary.records_accepted == 3
+    assert summary.records_rejected == 0
+    assert summary.records_repaired == 0
+    assert summary.duplicates == 0
+    assert summary.empty_blocks == 0
+    assert summary.errors == 0
+    assert summary.model_calls == 3
+    assert summary.labels == {"факт/закон": 3}
+    assert summary.finished  # ISO timestamp, not empty
+
+    records = read_journal(cfg)
+    assert [record["id"] for record in records] == ["E000001", "E000002", "E000003"]
+    assert [record["block_id"] for record in records] == [
+        "B000001",
+        "B000002",
+        "B000003",
+    ]
+    assert all(record["label"] == "факт/закон" for record in records)
+    assert all(record["run_id"] == "20261201_120000" for record in records)
+    assert all(record["prompt_version"] == PROMPT_VERSION for record in records)
+    assert all(record["position"]["doc"] for record in records)
+    assert all(record["created_at"] for record in records)
+
+    snapshot_path = cfg.data_dir / "journal.json"
+    assert snapshot_path.exists()
+    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    assert snapshot == records
+
+    state = read_state(cfg)
+    assert state["next_index"] == 3
+    assert state["processed"] == 3
+    assert state["records"] == 3
+    assert state["finished"] is True
+    assert state["failed_blocks"] == []
+    assert state["model"] == cfg.model
+    assert state["last_block_id"] == "B000003"
+    assert state["prompt_version"] == PROMPT_VERSION
+
+    blocks_path = cfg.blocks_file
+    assert blocks_path is not None
+    assert state["blocks_sha256"] == hashlib.sha256(
+        Path(blocks_path).read_bytes()
+    ).hexdigest()
+
+
+# --------------------------------------------------------------------------- #
+# 2. duplicate across blocks
+# --------------------------------------------------------------------------- #
+
+
+def test_duplicate_across_blocks_is_rejected(tmp_path: Path, caplog):
+    cfg = make_config(tmp_path, DUPLICATE_DOCUMENTS)
+    shared: dict[str, str] = {}
+
+    def handler(kind, central_id, window, invalid):  # noqa: ANN001
+        block = central_block(window, central_id)
+        if central_id in ("B000001", "B000002"):
+            if central_id == "B000001":
+                shared["summary"] = "Признак делимости на три"
+                shared["text"] = block.text.strip()
+            # B000002 repeats the summary and the text of the accepted record of
+            # B000001, but reports it for another central block.
+            return [
+                ModelRecord(
+                    label="факт/закон",
+                    summary=shared["summary"],
+                    text=shared["text"],
+                    block_id=central_id,
+                )
+            ]
+        return [
+            ModelRecord(
+                label="факт/закон",
+                summary=f"Знание номер {central_id}",
+                text=block.text.strip(),
+                block_id=central_id,
+            )
+        ]
+
+    extractor = RecordingExtractor(handler)
+    with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
+        _, summary = run_pipeline(cfg, extractor)
+
+    records = read_journal(cfg)
+    assert summary.duplicates == 1
+    assert summary.records_rejected == 1
+    assert summary.records_accepted == 2
+    assert len(records) == 2
+    assert [record["block_id"] for record in records] == ["B000001", "B000003"]
+    assert "E_DUPLICATE" in caplog.text
+    assert "codes=E_DUPLICATE" in caplog.text
+
+    state = read_state(cfg)
+    assert state["records"] == 2
+    assert state["next_index"] == 3
+
+
+# --------------------------------------------------------------------------- #
+# 3./4. repair path
+# --------------------------------------------------------------------------- #
+
+
+def test_repair_turns_invalid_reply_into_accepted_record(tmp_path: Path):
+    cfg = make_config(tmp_path)
+    broken_text: dict[str, str] = {}
+
+    def handler(kind, central_id, window, invalid):  # noqa: ANN001
+        block = central_block(window, central_id)
+        if kind == "extract" and central_id == "B000002":
+            broken_text["text"] = block.text.strip()
+            return [
+                ModelRecord(
+                    label="факт/закон",
+                    summary="",  # E_SUMMARY_EMPTY
+                    text=block.text.strip(),
+                    block_id=central_id,
+                )
+            ]
+        if kind == "repair":
+            return [
+                ModelRecord(
+                    label="факт/закон",
+                    summary="Исправленное знание",
+                    text=block.text.strip(),
+                    block_id=central_id,
+                )
+            ]
+        return [
+            ModelRecord(
+                label="факт/закон",
+                summary=f"Знание номер {central_id}",
+                text=block.text.strip(),
+                block_id=central_id,
+            )
+        ]
+
+    extractor = RecordingExtractor(handler)
+    _, summary = run_pipeline(cfg, extractor)
+
+    assert summary.records_repaired == 1
+    assert summary.records_accepted == 3
+    assert summary.records_rejected == 0
+    assert summary.model_calls == 4  # three extracts + one repair
+    assert [request["kind"] for request in extractor.requests] == [
+        "extract",
+        "extract",
+        "repair",
+        "extract",
+    ]
+
+    records = read_journal(cfg)
+    assert [record["id"] for record in records] == ["E000001", "E000002", "E000003"]
+    repaired = records[1]
+    assert repaired["block_id"] == "B000002"
+    assert repaired["summary"] == "Исправленное знание"
+    assert repaired["text"] == broken_text["text"]
+
+
+def test_repair_exhaustion_rejects_the_record(tmp_path: Path):
+    cfg = make_config(tmp_path)
+
+    def handler(kind, central_id, window, invalid):  # noqa: ANN001
+        block = central_block(window, central_id)
+        if central_id == "B000002":
+            # Both the first answer and the repair keep the empty summary.
+            return [
+                ModelRecord(
+                    label="факт/закон",
+                    summary="",
+                    text=block.text.strip(),
+                    block_id=central_id,
+                )
+            ]
+        return [
+            ModelRecord(
+                label="факт/закон",
+                summary=f"Знание номер {central_id}",
+                text=block.text.strip(),
+                block_id=central_id,
+            )
+        ]
+
+    extractor = RecordingExtractor(handler)
+    _, summary = run_pipeline(cfg, extractor)
+
+    assert summary.records_rejected == 1
+    assert summary.records_repaired == 0
+    assert summary.records_accepted == 2
+    assert summary.model_calls == 4  # three extracts + one repair attempt
+    assert summary.errors == 0
+
+    records = read_journal(cfg)
+    assert len(records) == 2
+    assert [record["block_id"] for record in records] == ["B000001", "B000003"]
+    assert all(record["summary"] for record in records)
+
+    state = read_state(cfg)
+    assert state["next_index"] == 3
+    assert state["records"] == 2
+
+
+# --------------------------------------------------------------------------- #
+# 5. empty replies and the empty-streak warning
+# --------------------------------------------------------------------------- #
+
+
+def test_empty_replies_count_and_warn_after_the_streak(tmp_path: Path, caplog):
+    cfg = make_config(tmp_path, empty_streak_warn=2)
+    extractor = RecordingExtractor(lambda kind, central_id, window, invalid: [])
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
+        _, summary = run_pipeline(cfg, extractor)
+
+    assert summary.empty_blocks == 3
+    assert summary.records_accepted == 0
+    assert summary.records_rejected == 0
+    assert summary.errors == 0
+    assert summary.processed_blocks == 3
+    assert read_journal(cfg) == []
+
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+        and "empty block(s) in a row" in record.getMessage()
+    ]
+    # Warned for the 2nd and the 3rd empty reply of the streak.
+    assert len(warnings) == 2
+    assert "2 empty block(s) in a row" in caplog.text
+    assert "3 empty block(s) in a row" in caplog.text
+
+    state = read_state(cfg)
+    assert state["next_index"] == 3
+    assert state["finished"] is True
+
+
+# --------------------------------------------------------------------------- #
+# 6. failed block
+# --------------------------------------------------------------------------- #
+
+
+def test_failed_block_is_recorded_and_the_run_continues(tmp_path: Path):
+    cfg = make_config(tmp_path)
+
+    def handler(kind, central_id, window, invalid):  # noqa: ANN001
+        if central_id == "B000002":
+            raise ModelError("extract failed after 3 attempt(s)")
+        block = central_block(window, central_id)
+        return [
+            ModelRecord(
+                label="факт/закон",
+                summary=f"Знание номер {central_id}",
+                text=block.text.strip(),
+                block_id=central_id,
+            )
+        ]
+
+    extractor = RecordingExtractor(handler)
+    _, summary = run_pipeline(cfg, extractor)
+
+    assert summary.errors == 1
+    assert summary.processed_blocks == 3
+    assert summary.records_accepted == 2
+    assert summary.model_calls == 3
+
+    state = read_state(cfg)
+    assert state["failed_blocks"] == ["B000002"]
+    assert state["next_index"] == 3
+    assert state["last_block_id"] == "B000003"
+
+    assert [record["block_id"] for record in read_journal(cfg)] == [
+        "B000001",
+        "B000003",
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# 7./8./9./10. resume and force
+# --------------------------------------------------------------------------- #
+
+
+def test_resume_continues_at_next_index_without_duplicates(tmp_path: Path):
+    cfg = make_config(tmp_path, limit=2)
+    _, first = run_pipeline(cfg, RecordingExtractor())
+
+    assert first.processed_blocks == 2
+    assert first.records_accepted == 2
+    state = read_state(cfg)
+    assert state["next_index"] == 2
+    assert state["finished"] is False
+    assert [record["id"] for record in read_journal(cfg)] == ["E000001", "E000002"]
+
+    resumed = replace(cfg, resume=True, limit=None)
+    extractor = RecordingExtractor()
+    _, second = run_pipeline(resumed, extractor)
+
+    assert [request["central_id"] for request in extractor.requests] == ["B000003"]
+    assert second.processed_blocks == 1
+    assert second.records_accepted == 1
+
+    records = read_journal(resumed)
+    assert [record["id"] for record in records] == ["E000001", "E000002", "E000003"]
+    assert len({record["id"] for record in records}) == 3
+    assert [record["block_id"] for record in records] == [
+        "B000001",
+        "B000002",
+        "B000003",
+    ]
+
+    state = read_state(resumed)
+    assert state["next_index"] == 3
+    assert state["finished"] is True
+    assert state["records"] == 3
+
+
+def test_resume_with_a_different_model_exits_and_names_the_key(tmp_path: Path):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor())
+
+    incompatible = replace(cfg, resume=True, model="another-model:1b")
+    pipeline = Pipeline(
+        incompatible, logging.getLogger(LOGGER_NAME), None, "20261201_120001"
+    )
+    pipeline.extractor = RecordingExtractor()
+
+    with pytest.raises(SystemExit) as excinfo:
+        pipeline.run()
+
+    message = str(excinfo.value)
+    assert "cannot resume" in message
+    assert "model" in message
+    assert "another-model:1b" in message
+    assert "--force" in message
+
+
+def test_resume_with_a_different_window_exits_and_names_the_key(tmp_path: Path):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor())
+
+    incompatible = replace(cfg, resume=True, window=cfg.window + 1)
+    pipeline = Pipeline(
+        incompatible, logging.getLogger(LOGGER_NAME), None, "20261201_120001"
+    )
+    pipeline.extractor = RecordingExtractor()
+
+    with pytest.raises(SystemExit) as excinfo:
+        pipeline.run()
+
+    message = str(excinfo.value)
+    assert "options.window" in message
+    assert "--force" in message
+
+
+def test_existing_journal_without_resume_or_force_exits(tmp_path: Path):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor())
+
+    pipeline = Pipeline(cfg, logging.getLogger(LOGGER_NAME), None, "20261201_120001")
+    pipeline.extractor = RecordingExtractor()
+
+    with pytest.raises(SystemExit) as excinfo:
+        pipeline.run()
+
+    message = str(excinfo.value)
+    assert "--resume" in message
+    assert "--force" in message
+    assert str(cfg.data_dir) in message
+
+
+def test_force_backs_up_journal_and_state_and_restarts_ids(tmp_path: Path):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor())
+
+    journal_path = cfg.journal_file
+    state_path = cfg.state_file
+    assert journal_path is not None and state_path is not None
+    old_journal = Path(journal_path).read_bytes()
+    old_state = Path(state_path).read_bytes()
+
+    forced = replace(cfg, force=True)
+    extractor = RecordingExtractor()
+    _, summary = run_pipeline(forced, extractor)
+
+    backup_dirs = sorted(cfg.data_dir.glob("backup_*"))
+    assert len(backup_dirs) == 1
+    backup_dir = backup_dirs[0]
+    assert (backup_dir / "journal.jsonl").read_bytes() == old_journal
+    assert (backup_dir / "state.json").read_bytes() == old_state
+
+    assert summary.records_accepted == 3
+    records = read_journal(forced)
+    assert [record["id"] for record in records] == ["E000001", "E000002", "E000003"]
+    assert read_state(forced)["next_index"] == 3
+
+
+# --------------------------------------------------------------------------- #
+# 11. --retry-failed
+# --------------------------------------------------------------------------- #
+
+
+def test_retry_failed_reprocesses_only_failed_blocks(tmp_path: Path):
+    def failing_handler(kind, central_id, window, invalid):  # noqa: ANN001
+        if central_id == "B000002":
+            raise ModelError("extract failed after 3 attempt(s)")
+        block = central_block(window, central_id)
+        return [
+            ModelRecord(
+                label="факт/закон",
+                summary=f"Знание номер {central_id}",
+                text=block.text.strip(),
+                block_id=central_id,
+            )
+        ]
+
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor(failing_handler))
+    assert read_state(cfg)["failed_blocks"] == ["B000002"]
+
+    retry_cfg = replace(cfg, resume=True, retry_failed=True)
+    extractor = RecordingExtractor()
+    _, summary = run_pipeline(retry_cfg, extractor)
+
+    assert [request["central_id"] for request in extractor.requests] == ["B000002"]
+    assert summary.records_accepted == 1
+    assert summary.processed_blocks == 1
+    state = read_state(retry_cfg)
+    assert state["failed_blocks"] == []
+    assert state["finished"] is True
+
+    records = read_journal(retry_cfg)
+    # The retried block is appended last, so ids stay sequential while the
+    # journal order follows the append (not the block order).
+    assert [record["id"] for record in records] == ["E000001", "E000002", "E000003"]
+    assert [record["block_id"] for record in records] == [
+        "B000001",
+        "B000003",
+        "B000002",
+    ]
+    assert len({record["id"] for record in records}) == 3
+
+    # A second --retry-failed with nothing left is a no-op.
+    idle = RecordingExtractor()
+    _, second = run_pipeline(retry_cfg, idle)
+    assert idle.calls == 0
+    assert idle.requests == []
+    assert second.processed_blocks == 0
+    assert read_state(retry_cfg)["failed_blocks"] == []
+    assert len(read_journal(retry_cfg)) == 3
+
+
+# --------------------------------------------------------------------------- #
+# 12./13. --limit and --dry-run
+# --------------------------------------------------------------------------- #
+
+
+def test_limit_caps_processed_blocks_and_leaves_run_unfinished(tmp_path: Path):
+    cfg = make_config(tmp_path, limit=1)
+    _, summary = run_pipeline(cfg, RecordingExtractor())
+
+    assert summary.blocks_total == 3
+    assert summary.processed_blocks == 1
+    assert summary.records_accepted == 1
+    assert len(read_journal(cfg)) == 1
+
+    state = read_state(cfg)
+    assert state["next_index"] == 1
+    assert state["processed"] == 1
+    assert state["finished"] is False
+
+
+def test_dry_run_builds_blocks_but_writes_no_journal_or_state(tmp_path: Path):
+    cfg = make_config(tmp_path, dry_run=True)
+    extractor = RecordingExtractor()
+    _, summary = run_pipeline(cfg, extractor)
+
+    assert summary.blocks_total == 3
+    assert summary.blocks_total > 0
+    assert summary.processed_blocks == 0
+    assert summary.records_accepted == 0
+    assert summary.finished
+
+    assert extractor.calls == 0
+    assert extractor.requests == []
+    assert extractor.ensure_calls == 0
+
+    assert not Path(cfg.journal_file).exists()
+    assert not Path(cfg.state_file).exists()
+
+    blocks_path = cfg.blocks_file
+    assert blocks_path is not None
+    blocks, _meta = load_blocks(Path(blocks_path))
+    assert [block.id for block in blocks] == ["B000001", "B000002", "B000003"]
+
+
+# --------------------------------------------------------------------------- #
+# 14. prompt hygiene
+# --------------------------------------------------------------------------- #
+
+
+def test_journal_never_leaks_into_later_prompts(cfg: Config):
+    extractor = RecordingExtractor()
+    _, summary = run_pipeline(cfg, extractor)
+    assert summary.records_accepted == 3
+
+    records = read_journal(cfg)
+    # Windows are clipped to one document, so each prompt sees exactly one block.
+    assert [request["window_ids"] for request in extractor.requests] == [
+        ["B000001"],
+        ["B000002"],
+        ["B000003"],
+    ]
+
+    for record in records:
+        position = next(
+            index
+            for index, request in enumerate(extractor.requests)
+            if request["kind"] == "extract"
+            and request["central_id"] == record["block_id"]
+        )
+        for later in extractor.requests[position + 1:]:
+            prompt = str(later["prompt"])
+            assert record["summary"] not in prompt
+            assert record["text"] not in prompt
+
+    for request in extractor.requests:
+        prompt = str(request["prompt"])
+        assert "E0000" not in prompt  # journal ids never reach the model
+        assert '"id"' not in prompt
