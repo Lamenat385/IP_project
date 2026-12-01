@@ -412,7 +412,7 @@ class Extractor:
   `--num-predict`/`--no-think`. Замер на `qwen3.5:4b` для 5 блоков:
   `--no-think` — 46 записей, 0 починок, 0 отказов, 103 с; `--think` с
   `num_predict=2048` — 0 записей, 5 упавших блоков; с `num_predict=8192` —
-  один вызов ≈6 мин и обрезанный JSON.
+  ~2 мин на вызов, JSON всё равно обрезан.
 - `repair`: тот же вызов с `build_repair_prompt`, возвращает `ModelReply`;
   pipeline берёт `reply.records[0]`.
 - Токены: `prompt_eval_count`/`eval_count` из ответа Ollama, если есть.
