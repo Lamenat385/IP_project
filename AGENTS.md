@@ -9,8 +9,11 @@ virtualenv, test suite, linter, formatter, or CI. Do not invent commands.
 - `module_searcher/` — implemented: DuckDuckGo search + Ollama relevance filter +
   PDF download/scan detection. Entrypoint `run.py`.
 - `module_pdf2md/` — implemented: PDF → one cleaned `.md`/`.txt` (`docconvert`).
-- `module_database_maker/`, `module_learning/`, `module_tools/`, `module_web/`,
-  `module_bench/` — stubs (only `source/__init__.py` + empty `requirements.txt`).
+- `module_database_maker/` — implemented: extracted textbook text → append-only
+  `journal.jsonl` of atomic records via local Ollama `qwen3.5:4b`. Entrypoints
+  `run.py` and `review.py`.
+- `module_learning/`, `module_tools/`, `module_web/`, `module_bench/` — stubs
+  (only `source/__init__.py` + empty `requirements.txt`).
 
 Never commit `*.pdf`, `*.gguf`, `.venv/`, `.docling-cache/`, or generated
 `converted.md`/`converted.txt` (see `.gitignore`).
@@ -59,3 +62,31 @@ Requires a local Ollama model before running:
 `ollama create x-gguf -f Modelfile`. `themes.txt` is currently empty, so a run
 does nothing until it is filled (one topic per line). See root `README.md` for
 the full flag table.
+
+## module_database_maker
+
+Run from inside `module_database_maker/`; the package is plain `source/` (not
+installed — `tests/conftest.py` adds the module root to `sys.path`).
+
+```powershell
+python -m venv .venv; .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+ollama pull qwen3.5:4b          # without it run.py exits 2
+python run.py --dry-run --input data/input
+python run.py --input data/input --limit 3
+python review.py --per-label 2  # manual quality sample, no Ollama
+```
+
+- `CONTRACT.md` is the frozen spec; `source/schema.py` is the shared vocabulary
+  (`LABELS`, `Block`, `Record`, `Position`). Treat both as read-only.
+- Generated data lives in `data/` (`blocks.json`, `journal.jsonl`,
+  `journal.json`, `state.json`, `logs/`, `backup_<ts>/` on `--force`) and is
+  gitignored. The default input `data/input/` is not created automatically.
+- Exit codes: `0` ok, `1` at least one block failed after retries, `2` missing
+  model/input or a refused run (existing journal without `--resume`/`--force`),
+  `130` Ctrl+C.
+- `--resume` requires matching `model`, `prompt_version`, `input_sha256`,
+  `blocks_sha256` and the sizing/grounding options; `--force` backs up
+  `journal.jsonl`/`state.json` and restarts.
+- Tests: `pip install -r requirements-dev.txt`, then `python -m pytest -q`
+  (no network, no Ollama).

@@ -59,7 +59,12 @@ IP_project/
 │   ├── source/__init__.py
 │   └── Qwen3.8-27B-UD-Q4_K_M.gguf   # ~16 ГБ, локальная модель, в git НЕ хранится
 │
-├── module_database_maker/      # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
+├── module_database_maker/      # РЕАЛИЗОВАН: текст → журнал атомарных записей (JSONL)
+│   ├── run.py                  # точка входа: блоки → окно → модель → журнал
+│   ├── review.py               # ручная выборка записей по меткам (TASK 53)
+│   ├── CONTRACT.md             # зафиксированная спецификация форматов
+│   ├── requirements.txt        # ollama
+│   └── source/                 # config, blocks, prompts, model, validation, journal, pipeline
 ├── module_tools/               # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
 ├── module_web/                 # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
 └── module_bench/               # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
@@ -177,12 +182,32 @@ pip install -e .
 
 ---
 
+## module_database_maker — журнал атомарных записей
+
+Превращает папку с текстом учебников (`.md`/`.txt` от `module_pdf2md`) в
+`journal.jsonl` — машиночитаемый журнал атомарных записей с метками
+`численный факт` / `факт/закон` / `умение`. Блоки нарезаются примерно по 1000
+токенов, локальная модель `qwen3.5:4b` получает окно из пяти блоков и извлекает
+знания только из центрального; ответ валидируется и при необходимости
+починяется один раз.
+
+```powershell
+cd module_database_maker
+pip install -r requirements.txt
+ollama pull qwen3.5:4b
+python run.py --input data/input
+```
+
+Подробности (все флаги, форматы `data/`, resume/force, `review.py`, тесты) —
+в [`module_database_maker/README.md`](module_database_maker/README.md).
+
+---
+
 ## Модули-заготовки
 
 Следующие модули сейчас содержат только пустой пакет `source/__init__.py` и
 пустой `requirements.txt` — реализация ещё не начата:
 
-- `module_database_maker/` — построение базы данных из собранного корпуса;
 - `module_learning/` — обучение/работа с моделью (рядом лежит локальная
   `Qwen3.8-27B-UD-Q4_K_M.gguf`, ~16 ГБ);
 - `module_tools/` — инструменты обращения LLM к графу конспекта;

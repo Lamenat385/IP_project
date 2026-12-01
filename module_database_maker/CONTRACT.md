@@ -417,6 +417,7 @@ class Validator:
 | `E_DUPLICATE` | `journal.has_duplicate(summary, text)` (41–42) |
 | `E_NUMERIC_NO_VALUE` | метка `численный факт`, но в тексте нет цифр (21) |
 | `E_NOT_GROUNDED` | `verify_grounding` и косинус char-3-грамм записи и текста окна `< grounding_min`; либо число из записи отсутствует в окне (32) |
+| `E_INTERNAL` | страховочный код: валидатор поймал непредвиденное исключение и не должен ронять прогон |
 
 - Метка в `ValidationResult` не переписывается: pipeline берёт каноническую
   через `normalize_label`.
@@ -498,9 +499,12 @@ def main(argv: list[str] | None = None) -> int: ...
 
 - `parse_args`, `ensure_dirs`, `run_id = datetime.now().strftime("%Y%m%d_%H%M%S")`,
   `setup_logging`, `Pipeline.run()`.
-- Коды: `0` — успех (`summary.errors == 0`), `1` — были ошибки/отклонения
-  блоков, `2` — `ModelUnavailable`/`FileNotFoundError`/`SystemExit` от
-  несовместимого resume, `130` — `KeyboardInterrupt`.
+- Коды: `0` — успех (`summary.errors == 0`), `1` — были ошибки
+  (упавшие блоки после ретраев, сбой записи state/снапшота),
+  `2` — `ModelUnavailable`/`FileNotFoundError`/`SystemExit` от
+  несовместимого resume, `130` — `KeyboardInterrupt`. Отдельные отклонённые
+  или дублирующиеся записи сами по себе код не меняют: они учтены в
+  `records_rejected`/`duplicates` и в `events_*.jsonl`.
 - Печатать пути логов, как в `module_searcher/run.py`.
 
 ### 6.10 `review.py`

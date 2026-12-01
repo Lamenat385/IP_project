@@ -146,6 +146,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
                         default=Config.verify_grounding)
     parser.add_argument("--max-summary-chars", type=int, default=Config.max_summary_chars)
     parser.add_argument("--min-text-chars", type=int, default=Config.min_text_chars)
+    parser.add_argument("--empty-streak-warn", type=int, default=Config.empty_streak_warn)
 
     parser.add_argument("--resume", action=argparse.BooleanOptionalAction, default=Config.resume)
     parser.add_argument("--force", action=argparse.BooleanOptionalAction, default=Config.force)
@@ -173,6 +174,8 @@ def parse_args(argv: list[str] | None = None) -> Config:
         parser.error("--limit must be >= 1")
     if not (0.0 <= args.grounding_min <= 1.0):
         parser.error("--grounding-min must be in [0, 1]")
+    if args.empty_streak_warn < 0:
+        parser.error("--empty-streak-warn must be >= 0")
 
     return Config(
         input_paths=list(args.input_paths or []),
@@ -201,6 +204,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
         verify_grounding=args.verify_grounding,
         max_summary_chars=args.max_summary_chars,
         min_text_chars=args.min_text_chars,
+        empty_streak_warn=args.empty_streak_warn,
         resume=args.resume,
         force=args.force,
         rebuild_blocks=args.rebuild_blocks,
