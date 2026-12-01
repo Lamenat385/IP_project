@@ -329,6 +329,15 @@ class Extractor:
         if not isinstance(content, str):
             content = str(content)
 
+        if not content.strip() and str(thinking).strip():
+            # Seen with --think and a small --num-predict: the model spends the
+            # whole budget on reasoning and never emits the JSON answer.
+            raise ModelParseError(
+                "model returned only reasoning text (thinking) and no answer; "
+                f"--think with --num-predict {self.cfg.num_predict} is too small "
+                "for this model - raise --num-predict or use --no-think"
+            )
+
         return ModelReply(
             records=parse_response(content),
             raw=content,

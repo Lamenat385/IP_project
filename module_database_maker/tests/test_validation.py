@@ -608,3 +608,18 @@ def test_validator_survives_a_broken_journal(strict_config, window):
 
     result = Validator(strict_config, ExplodingJournal()).validate(_record(), window, CENTRAL_ID)  # type: ignore[arg-type]
     assert result.ok, result.error_text()
+
+
+def test_internal_failure_is_reported_as_E_INTERNAL(strict_config, window, monkeypatch):
+    validator = Validator(strict_config, None)
+    expected = "E_INTERNAL"
+
+    def explode(*args, **kwargs):
+        raise RuntimeError("непредвиденный сбой валидатора")
+
+    monkeypatch.setattr(validator, "_collect", explode)
+    result = validator.validate(_record(), window, CENTRAL_ID)
+
+    assert not result.ok
+    assert result.codes == [expected]
+    assert "непредвиденный сбой" in result.error_text()

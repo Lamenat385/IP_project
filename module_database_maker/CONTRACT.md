@@ -108,7 +108,7 @@
  "position": {"doc": "algebra_7.md", "heading_path": ["Глава 1", "§ 2"],
               "char_start": 41000, "char_end": 44300,
               "line_start": 310, "line_end": 355},
- "run_id": "20261201_120000", "prompt_version": "1",
+ "run_id": "20261201_120000", "prompt_version": "3",
  "created_at": "2026-12-01T12:04:11+00:00"}
 ```
 
@@ -121,7 +121,7 @@
 
 ```json
 {"version": 1, "run_id": "20261201_120000", "model": "qwen3.5:4b",
- "prompt_version": "1", "input_sha256": "…", "blocks_sha256": "…",
+ "prompt_version": "3", "input_sha256": "…", "blocks_sha256": "…",
  "options": {"target_tokens": 1000, "window": 2, "chars_per_token": 3.3,
              "grounding_min": 0.3, "verify_grounding": true},
  "last_block_id": "B000042", "next_index": 43, "processed": 42,
@@ -130,7 +130,11 @@
 ```
 
 `next_index` — 0-based индекс следующего необработанного блока.
-`blocks_sha256` — SHA-256 файла `blocks.json`.
+`blocks_sha256` — SHA-256 канонического содержимого блоков (id, doc,
+`heading_path`, `char_start`, `char_end`, `text` по порядку) плюс
+`input_sha256` и опции нарезки; `created_at`, абсолютные пути и mtime файла в
+хэш не входят, поэтому `--rebuild-blocks` + `--resume` остаётся совместимым.
+`finished = (next_index >= len(blocks)) and not failed_blocks`.
 
 ## 6. API по файлам
 
@@ -194,12 +198,13 @@ class Config:
 `--chars-per-token`, `--window`, `--num-ctx`, `--num-predict`, `--temperature`,
 `--seed`, `--think/--no-think`, `--request-timeout`, `--retries`,
 `--repair-attempts`, `--grounding-min`, `--verify-grounding/--no-verify-grounding`,
-`--max-summary-chars`, `--min-text-chars`, `--resume`, `--force`,
-`--rebuild-blocks`, `--retry-failed`, `--limit`, `--dry-run`, `--log-level`.
+`--max-summary-chars`, `--min-text-chars`, `--empty-streak-warn`, `--resume`,
+`--force`, `--rebuild-blocks`, `--retry-failed`, `--limit`, `--dry-run`,
+`--log-level`.
 Булевы — `argparse.BooleanOptionalAction`. Валидация: `100 <= target_tokens`,
 `min_block_tokens <= target_tokens <= max_block_tokens`, `chars_per_token > 0`,
 `window >= 1`, `retries >= 0`, `repair_attempts >= 0`, `limit is None or >= 1`,
-`0 <= grounding_min <= 1`. Ошибки — `parser.error(...)`.
+`0 <= grounding_min <= 1`, `empty_streak_warn >= 0`. Ошибки — `parser.error(...)`.
 
 ### 6.2 `logging_setup.py`
 
@@ -231,10 +236,14 @@ def load_blocks(path: Path) -> tuple[list[Block], dict]: ...
 Поведение:
 
 - `discover_documents`: файлы `*.md`, `*.txt`, отсортированы по
-  `(name.casefold(), name)`; `--recursive` — обход подпапок; пустой список —
-  `FileNotFoundError` с перечнем путей.
+  `(name.casefold(), name, str(path).casefold())`; `--recursive` — обход
+  подпапок; пустой список — `FileNotFoundError` с перечнем путей. Одинаковые
+  имена файлов в разных папках делаются уникальными внутри одной сборки:
+  первый остаётся `x.md`, следующие получают префикс родительской папки
+  (`b/x.md`, при новом конфликте — больше компонентов пути, в конце
+  `x.md (2)`), чтобы окно и `position.doc` не путали два документа.
 - `load_documents`: читает UTF-8 (BOM срезается), срезает `\r\n` → `\n`,
-  `name` = имя файла, `file_sha256` = SHA-256 содержимого файла.
+  `name` = (уникальное) имя файла, `file_sha256` = SHA-256 содержимого файла.
   Комбинированный `converted.md` от `docconvert` делится на секции по маркеру
   `<!-- source: <file> -->`: каждая секция — отдельный `SourceDocument` с
   именем из маркера, при этом `char_start/end` блоков обязаны быть смещениями
@@ -242,9 +251,12 @@ def load_blocks(path: Path) -> tuple[list[Block], dict]: ...
   один документ.
 - `split_documents`: нарезка ≈ `target_tokens` (TASK 2), атомарные единицы —
   абзацы; заголовок без текста приклеивается к следующему абзацу; таблицы,
-  `$$…$$` и ``` ``` ```-блоки не разрываются; слишком большая единица делится
-  по границам предложений, затем жёстко по символам на `max_tokens`.
-  Блок не должен состоять только из заголовков или пробелов.
+  `$$…$$` и ``` ``` ```-блоки не разрываются (закрывающий фенс должен быть не
+  короче открывающего); слишком большая единица делится по границам
+  предложений, затем жёстко по символам на `max_tokens`.
+  Блок не может состоять только из заголовков или пробелов: документ без
+  содержательных единиц даёт **ноль** блоков (в `meta.documents` он остаётся с
+  `"blocks": 0`) и предупреждение в лог.
 - `window_for`: `blocks[max(0, i-radius): i+radius+1]` **внутри документа**:
   индексы обрезаются по первому/последнему блоку того же `doc` (TASK 9–11);
   `IndexError` при неверном `index`.
@@ -274,8 +286,15 @@ class StateStore:
     def save(path: Path, state: dict) -> None: ...  # tmp + os.replace
 ```
 
-- `load`: пропускает пустые строки; битую/неполную строку логирует
-  предупреждением и пропускает (обрезанный хвост после падения).
+- `load`: читает файл побайтно и декодирует каждую строку строго как UTF-8;
+  пустые строки и строки с битым UTF-8/невалидным JSON логирует
+  предупреждением с номером строки и **пропускает** (не оставляет
+  повреждённый текст в памяти). Обрезанный хвост после падения не мешает
+  следующей записи: `append` сначала завершает файл переводом строки, если
+  его нет.
+- `next_id` монотонен даже после обрезанного хвоста: номер из последней
+  неполной строки (шаблон `"id": "E%06d"`) учитывается, поэтому id не
+  переиспользуется.
 - Дедупликация — `schema.dedup_key`, множество ключей в памяти.
 - `append` добавляет ровно одну строку, не переписывает файл.
 - `snapshot_json` — для удобного чтения итога (TASK 55), канонический файл
@@ -284,7 +303,7 @@ class StateStore:
 ### 6.5 `prompts.py`
 
 ```python
-PROMPT_VERSION = "1"          # менять при любой правке формулировок
+PROMPT_VERSION = "3"          # менять при любой правке формулировок
 SYSTEM_PROMPT: str
 def build_user_prompt(window: Sequence[Block], central_id: str) -> str: ...
 def build_repair_prompt(window: Sequence[Block], central_id: str,
@@ -303,13 +322,22 @@ RECORDS_SCHEMA: dict          # JSON schema для ollama `format=`
 - три метки и критерии: число/величина/дата/доля (21–22);
   определение/свойство/правило/закон/формула (23–25); действие ученика,
   только при прямом указании/алгоритме/упражнении (26–29);
+- полнота записи (22, 25, 27–28): у численного факта — значение, объект/величина,
+  единица и условия ровно как в блоке; у закона/правила условия и следствие
+  вместе плюс оговорки/исключения, если они есть; у умения — действие, его
+  объект и условия/критерий правильного применения, а не голый глагол;
 - `summary` — несколько слов по сути (30);
 - `text` — самостоятельный, без «см. выше/ранее/предыдущее» (31);
 - ничего не добавлять сверх учебника и окна (32);
 - `block_id` — строго id центрального блока (33).
 - Язык записей — язык учебника (русский), метки — строго из `LABELS`.
+- Не извлекать мета-текст о самом тексте: цель/структура статьи, «в статье
+  рассматривается», «авторы делают попытку», ссылки на разделы, рисунки,
+  таблицы, литературу, УДК и выходные данные.
 
-`build_user_prompt` формирует ровно 5 (или меньше на краях) блоков:
+`build_user_prompt` рендерит **ровно то окно, которое ему передали**: все блоки
+по порядку, без дополнительного обрезания (радиус задаёт `cfg.window` в
+`pipeline`). При окне радиуса 2 это 5 блоков (или меньше на краях):
 
 ```
 Окно (блоки идут по порядку):
@@ -373,10 +401,18 @@ class Extractor:
   таймаут задаётся в `Client(host, timeout=...)`.
 - До `cfg.retries + 1` попыток на транспортные ошибки и `ModelParseError`;
   каждая попытка — событие `model_call`/`model_error`/`model_parse_error`.
-- `parse_response`: снять ` thinking…`, ```json-обёртки, взять от первой
-  `{` до последней `}`, `json.loads`; принять `{"records": [...]}` или список;
-  каждый элемент → `ModelRecord` (все 4 поля — непустые строки), иначе
-  `ModelParseError`. Пустой массив — валидный ответ.
+- `parse_response`: снять ` thinking…`, ```json-обёртки, перебрать **все**
+  кандидаты JSON в ответе; принять первый, который целиком разбирается в
+  `{"records": [...]}` или список; битый кандидат не прерывает перебор, а
+  запоминается как причина финального `ModelParseError`. Каждый элемент →
+  `ModelRecord` (все 4 поля — непустые строки). Пустой массив — валидный ответ.
+- `--think` — экспериментальный флаг A/B: при `num_predict`, которого не
+  хватает на рассуждения плюс ответ, `message.content` приходит пустым.
+  `Extractor` распознаёт «только thinking» и сообщает в ошибке про
+  `--num-predict`/`--no-think`. Замер на `qwen3.5:4b` для 5 блоков:
+  `--no-think` — 46 записей, 0 починок, 0 отказов, 103 с; `--think` с
+  `num_predict=2048` — 0 записей, 5 упавших блоков; с `num_predict=8192` —
+  один вызов ≈6 мин и обрезанный JSON.
 - `repair`: тот же вызов с `build_repair_prompt`, возвращает `ModelReply`;
   pipeline берёт `reply.records[0]`.
 - Токены: `prompt_eval_count`/`eval_count` из ответа Ollama, если есть.
@@ -416,14 +452,25 @@ class Validator:
 | `E_BLOCK_NOT_CENTRAL` | `block_id != central_id` (40) |
 | `E_DUPLICATE` | `journal.has_duplicate(summary, text)` (41–42) |
 | `E_NUMERIC_NO_VALUE` | метка `численный факт`, но в тексте нет цифр (21) |
-| `E_NOT_GROUNDED` | `verify_grounding` и косинус char-3-грамм записи и текста окна `< grounding_min`; либо число из записи отсутствует в окне (32) |
+| `E_NOT_GROUNDED` | `verify_grounding` и доля char-3-грамм записи, найденных в **центральном** блоке, `< grounding_min`; либо число из записи отсутствует в центральном блоке (32) |
 | `E_INTERNAL` | страховочный код: валидатор поймал непредвиденное исключение и не должен ронять прогон |
 
 - Метка в `ValidationResult` не переписывается: pipeline берёт каноническую
   через `normalize_label`.
 - `E_NOT_GROUNDED` сообщение содержит фактическое значение сходства и/или
   отсутствующее число — это уходит в repair-промпт.
+- Grounding — это доля триграмм записи, покрытых центральным блоком
+  (`sum(min(count_записи, count_блока)) / sum(count_записи)`), а не косинус на
+  всё окно: дословная цитата даёт ≈1.0 независимо от длины записи, а запись,
+  скопированная из соседнего блока, даёт ≈0 и отклоняется.
 - Порог grounding — мягкий: при `verify_grounding=False` проверка пропускается.
+- **Repair только для исправимых кодов.** Модель получает запись на починку
+  лишь если все коды входят в `{E_LABEL, E_SUMMARY_EMPTY, E_SUMMARY_TOO_LONG,
+  E_SUMMARY_REFERENCE, E_TEXT_EMPTY, E_TEXT_SHORT, E_TEXT_REFERENCE,
+  E_NUMERIC_NO_VALUE, E_NOT_GROUNDED}`. `E_DUPLICATE`, `E_BLOCK_UNKNOWN`,
+  `E_BLOCK_NOT_CENTRAL` — отказ без обращения к модели (иначе пересказ
+  «исправлял» бы дубликат). После успешного repair запись валидируется заново
+  целиком, включая дедупликацию.
 
 ### 6.8 `pipeline.py`
 
@@ -457,14 +504,24 @@ class Pipeline:
 
 1. Блоки: если `cfg.force or cfg.rebuild_blocks or not blocks_file.exists()` —
    `load_documents` + `build_blocks` + `save_blocks`. Иначе `load_blocks`.
+   Если `blocks.json` собран из другого набора входов (сравнение
+   `meta.input_paths`/`meta.documents[].path` с `cfg.input_paths`), то при
+   обычном прогоне блоки пересобираются с предупреждением, а при `--resume` —
+   `SystemExit` с предложением `--rebuild-blocks`/`--force`.
    `--dry-run` — только построить/загрузить блоки, вывести статистику и выйти.
 2. `Journal.load()`. `StateStore.load()`.
 3. Совместимость возобновления: `model`, `prompt_version`, `input_sha256`,
    `blocks_sha256`, ключи options (`target_tokens`, `window`,
    `chars_per_token`, `grounding_min`, `verify_grounding`).
-   - state есть, журнал непуст, `--resume` нет, `--force` нет → `SystemExit`
-     с текстом «найден незавершённый прогон; используйте --resume или --force».
+   - state есть **или** журнал непуст, `--resume` нет, `--force` нет,
+     `--retry-failed` нет → `SystemExit` с текстом «найден незавершённый
+     прогон; используйте --resume или --force».
+   - `--retry-failed` сам по себе разрешает продолжение (не требует
+     `--resume`).
    - несовместимо и `--resume` → `SystemExit` с перечнем расхождений.
+   - состояние и журнал сверяются: если `state.records > len(journal)` —
+     `SystemExit` (журнал потерян/обрезан, продолжать нельзя); если наоборот
+     журнал длиннее — предупреждение и работа с реальным числом записей.
    - `--force` → бэкап `journal.jsonl`/`state.json` в `data/backup_<ts>/`,
      очистка журнала и state, `next_index = 0`.
 4. `Extractor.ensure_model()` (кроме `--dry-run`).
@@ -473,11 +530,14 @@ class Pipeline:
    - `window = window_for(blocks, i, cfg.window)`;
    - `reply = extractor.extract(window, block.id)`; при `ModelError` после
      ретраев — блок в `failed_blocks`, `summary.errors += 1`, продолжаем;
+     `ValueError` при сборке промпта — тот же путь (блок падает, прогон идёт);
    - пустой `reply.records` → `summary.empty_blocks += 1`, событие
      `block_empty`; при серии `>= empty_streak_warn` — `logger.warning`;
-   - для каждой записи: `Validator.validate`; при ошибках и остатке
-     `repair_attempts` — `extractor.repair`, повторная валидация
-     (успешный repair → `summary.records_repaired += 1`);
+     счётчик серии сбрасывается, если модель вернула хотя бы одну запись
+     (даже отклонённую);
+   - для каждой записи: `Validator.validate`; при ошибках, остатке
+     `repair_attempts` и только исправимых кодах — `extractor.repair`,
+     повторная валидация (успешный repair → `summary.records_repaired += 1`);
    - валидная запись → `Record(id=journal.next_id(), label=canonical,
      position=block.position(), run_id, prompt_version, created_at=UTC ISO)`,
      `journal.append`, счётчики и событие `record_accepted`;
@@ -486,6 +546,9 @@ class Pipeline:
      событие `block_done`.
 6. В конце: `journal.snapshot_json(data_dir/"journal.json")`,
    `summary.finished`, `elapsed_s`, событие `run_end`.
+   `finished = (next_index >= len(blocks)) and not failed_blocks`. Если
+   остались `failed_blocks`, лог перечисляет их, а `--resume` без других
+   незавершённых блоков автоматически повторяет именно их.
 
 Требования: строго последовательная обработка (детерминизм), журнал не
 передаётся модели никогда, `state` пишется после каждого блока, все
@@ -499,6 +562,9 @@ def main(argv: list[str] | None = None) -> int: ...
 
 - `parse_args`, `ensure_dirs`, `run_id = datetime.now().strftime("%Y%m%d_%H%M%S")`,
   `setup_logging`, `Pipeline.run()`.
+- Ошибка `OSError` на старте (`ensure_dirs`/`setup_logging`, например
+  `data/` занят файлом) — сообщение в stderr и код `2` без трейсбека
+  (трейсбек только при `--log-level DEBUG`).
 - Коды: `0` — успех (`summary.errors == 0`), `1` — были ошибки
   (упавшие блоки после ретраев, сбой записи state/снапшота),
   `2` — `ModelUnavailable`/`FileNotFoundError`/`SystemExit` от
@@ -514,7 +580,8 @@ CLI для TASK 53: `--journal`, `--blocks`, `--per-label N` (default 5),
 записей: id, summary, block_id, позицию, текст записи и текст центрального
 блока (по `char_start:char_end` из blocks.json). `--stats` — количество по
 меткам, min/median/max длины текста/описания, число записей на документ.
-Не требует Ollama и не меняет файлы.
+Не требует Ollama и не меняет файлы. Отсутствующий или пустой журнал — код
+`1` и подсказка про `--journal` в обоих режимах (`--stats` и выборка).
 
 ## 7. Тесты (обязательный минимум)
 

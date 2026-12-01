@@ -292,6 +292,22 @@ def test_extract_calls_ollama_with_contract_options(config_factory, make_block):
     assert [event for event, _ in events.items][-1] == "model_call"
 
 
+def test_thinking_only_reply_names_the_num_predict_fix(config_factory, make_block):
+    # Real behaviour of qwen3.5:4b with --think and num_predict=2048: the whole
+    # budget goes to reasoning and message.content stays empty.
+    extractor, _ = _extractor(config_factory, [_response("", thinking="долгие рассуждения")])
+    extractor.cfg.think = True
+
+    window = [make_block("B000042", "центральный текст блока")]
+    with pytest.raises(ModelParseError) as error:
+        extractor.extract(window, "B000042")
+
+    message = str(error.value)
+    assert "reasoning text" in message
+    assert "--num-predict" in message
+    assert "--no-think" in message
+
+
 def test_extract_retries_after_a_parse_error(config_factory, make_block):
     extractor, events = _extractor(config_factory, [])
     extractor.cfg.retries = 1
