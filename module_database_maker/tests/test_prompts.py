@@ -158,7 +158,7 @@ def test_repair_prompt_without_issue_text_still_renders(make_block):
 
 def test_prompt_version_is_a_string_version():
     assert isinstance(PROMPT_VERSION, str)
-    assert PROMPT_VERSION == "1"
+    assert PROMPT_VERSION == "2"
 
 
 def test_system_prompt_covers_the_contract_rules():
