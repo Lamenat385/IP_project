@@ -1,9 +1,10 @@
 """Prompts and the structured-output schema for the extraction layer.
 
-The model sees one window of blocks: two before the central block, the central
-block itself and two after it (TASK items 9-14, 34).  Only the central block is
-a source of knowledge; the neighbours exist so that broken sentences and
-pronouns can be understood.
+The model sees one window of blocks around the central block.  The window is
+built by the caller from ``cfg.window`` (two before and two after by default);
+this module renders exactly the blocks it is given, never a clipped copy.  Only
+the central block is a source of knowledge; the neighbours exist so that broken
+sentences and pronouns can be understood.
 
 Nothing derived from the journal (topics, notes, previous records or answers)
 is ever put into a prompt (TASK 15, 32).
@@ -18,9 +19,11 @@ from typing import Any
 from .schema import LABELS, Block, ModelRecord
 
 #: Bump on any wording change; stored in every journal record.
-PROMPT_VERSION = "2"
+PROMPT_VERSION = "3"
 
-#: Number of blocks in a window (two before, the central one, two after).
+#: Documented default window radius (two blocks each side), matching
+#: ``Config.window``.  It is NOT applied when rendering: the caller decides the
+#: window size, so ``--window 3`` really renders three blocks each side.
 WINDOW_RADIUS = 2
 
 SYSTEM_PROMPT: str = """Ты — экстрактор знаний из текста школьного учебника.
@@ -39,6 +42,11 @@ SYSTEM_PROMPT: str = """Ты — экстрактор знаний из текс
 8. Не склеивай независимые знания в одну запись, даже если они стоят в одном абзаце или в одном предложении через точку с запятой.
 9. Не дроби знание на куски, которые по отдельности теряют смысл: условие и следствие правила, формула и её обозначения остаются вместе.
 
+ПОЛНОТА ЗАПИСИ (пункты 22, 25, 27, 28)
+10. Численный факт: в записи обязаны быть само значение, объект или величина, к которой оно относится, единица измерения (если она есть в блоке) и условия (температура, давление, вещество, время) — ровно так, как в блоке. Голое число без объекта, единицы и условий записью не является.
+11. Закон или правило: условие и следствие остаются вместе. Если в блоке названы исключения или ограничения, перенеси и их, не отбрасывай.
+12. Умение: это действие вместе с его объектом и с условиями или критериями правильного применения, а не голый глагол. Пример: «измерять силу тока амперметром, включая его последовательно в цепь».
+
 МЕТКИ — строго одна из трёх строк (пункты 20-29)
 - «численный факт» — знание, суть которого в числе, величине, дате, доле, проценте, коэффициенте, единице измерения с числом. В тексте записи обязаны присутствовать цифры. Пример: «Плотность воды при 4 °C равна 1000 кг/м³».
 - «факт/закон» — определение, свойство, признак, правило, теорема, закон, формула, зависимость между величинами, обозначение понятия. Знание без обязательного числового значения. Пример: «Число делится на 3 тогда и только тогда, когда сумма его цифр делится на 3».
@@ -54,14 +62,6 @@ SYSTEM_PROMPT: str = """Ты — экстрактор знаний из текс
 - Ответ — только JSON-объект {"records": [...]} без markdown, без комментариев и без текста вокруг."""
 
 
-def _clip_window(window: Sequence[Block], central_index: int) -> list[Block]:
-    """Keep at most ``WINDOW_RADIUS`` blocks on each side of the central one."""
-
-    start = max(0, central_index - WINDOW_RADIUS)
-    stop = min(len(window), central_index + WINDOW_RADIUS + 1)
-    return list(window[start:stop])
-
-
 def _block_role(position: int, central_index: int) -> str:
     if position == central_index:
         return "ЦЕНТРАЛЬНЫЙ"
@@ -71,7 +71,10 @@ def _block_role(position: int, central_index: int) -> str:
 
 
 def _render_window(window: Sequence[Block], central_id: str) -> tuple[str, list[Block]]:
-    """Render the block window and return the rendered text plus used blocks."""
+    """Render every block of ``window`` in the given order, nothing clipped.
+
+    Returns the rendered text plus the blocks that were used (the full window).
+    """
 
     blocks = list(window)
     if not blocks:
@@ -85,26 +88,25 @@ def _render_window(window: Sequence[Block], central_id: str) -> tuple[str, list[
         )
     central_index = ids.index(central_id)
 
-    used = _clip_window(blocks, central_index)
-    used_ids = [block.id for block in used]
-    central_index = used_ids.index(central_id)
-
     parts: list[str] = ["Окно (блоки идут по порядку):"]
-    for position, block in enumerate(used):
+    for position, block in enumerate(blocks):
         role = _block_role(position, central_index)
         parts.append(f"<<<BLOCK {block.id} | {role}>>>")
         parts.append((block.text or "").strip("\n"))
     parts.append(f"Центральный блок: {central_id}")
-    return "\n".join(parts), used
+    return "\n".join(parts), blocks
 
 
 def build_user_prompt(window: Sequence[Block], central_id: str) -> str:
-    """Render the five-block window with an explicit central marker.
+    """Render the whole given window with an explicit central marker.
 
-    The window is clipped to two blocks before and two after the central block
-    (fewer at the edges of a document).  Only block identifiers, roles and
-    block texts are rendered: no journal records, headings tree, topics or
-    previous answers are ever included.
+    Every block passed in is rendered in the order given (the caller decides
+    the window size, e.g. ``cfg.window``); this function never clips, reorders
+    or silently drops blocks.  It raises ``ValueError`` for an empty window or
+    when ``central_id`` is not among the blocks.
+
+    Only block identifiers, roles and block texts are rendered: no journal
+    records, headings tree, topics or previous answers are ever included.
     """
 
     rendered, _ = _render_window(window, central_id)

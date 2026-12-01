@@ -86,6 +86,30 @@ def test_parse_bare_list():
     assert [record.block_id for record in records] == ["B000042", "B000043"]
 
 
+def test_parse_bare_list_wrapped_in_prose():
+    content = "Вот ответ:\n" + json.dumps([_record_dict()], ensure_ascii=False) + "\nГотово"
+    records = parse_response(content)
+    assert [record.block_id for record in records] == ["B000042"]
+
+
+def test_parse_skips_json_that_is_not_a_records_payload():
+    # The first candidate is valid JSON but has no "records" key; the bare
+    # array after it must still be accepted.
+    content = (
+        'Модель ответила: {"answer": 1}\n'
+        "А вот записи:\n" + json.dumps([_record_dict()], ensure_ascii=False)
+    )
+    assert [record.block_id for record in parse_response(content)] == ["B000042"]
+
+
+def test_parse_skips_a_candidate_with_a_broken_record():
+    broken = json.dumps([_record_dict(summary="")], ensure_ascii=False)
+    valid = json.dumps([_record_dict(block_id="B000043")], ensure_ascii=False)
+    content = f"Первый вариант: {broken}\nИсправленный вариант: {valid}\n"
+    records = parse_response(content)
+    assert [record.block_id for record in records] == ["B000043"]
+
+
 def test_parse_empty_list_and_empty_records_are_valid():
     assert parse_response("[]") == []
     assert parse_response('{"records": []}') == []
@@ -127,6 +151,16 @@ _GARBAGE = [
 def test_parse_garbage_raises_model_parse_error(content):
     with pytest.raises(ModelParseError):
         parse_response(content)
+
+
+def test_parse_all_candidates_broken_raises_with_the_last_error():
+    content = json.dumps(
+        {"records": [_record_dict(summary="")]}, ensure_ascii=False
+    )
+    with pytest.raises(ModelParseError) as error:
+        parse_response(content)
+    assert "cannot parse model response as JSON" in str(error.value)
+    assert error.value.__cause__ is not None
 
 
 @pytest.mark.parametrize("content", [None, 42, ["records"], {"records": []}])

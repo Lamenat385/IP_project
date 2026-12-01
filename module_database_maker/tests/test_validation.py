@@ -24,6 +24,9 @@ from source.validation import (
     Issue,
     ValidationResult,
     Validator,
+    _canonical_number,
+    _missing_numbers,
+    _number_values,
     normalize_record_label,
 )
 
@@ -366,6 +369,198 @@ def test_grounding_min_zero_accepts_any_text(config_factory, window):
         text="Космический корабль медленно летит к далёкой звезде сквозь холодную пустоту.",
     )
     assert validator.validate(record, window, CENTRAL_ID).ok
+
+
+# --------------------------------------------------------------------------- #
+# Grounding is length-independent containment of the central block
+# --------------------------------------------------------------------------- #
+
+#: ~7 000 characters of diverse central-block text, so the old window-norm
+#: cosine would give a 120-character verbatim excerpt roughly 0.15-0.2 while
+#: containment gives exactly 1.0.
+_CENTRAL_NOUNS = (
+    "Тело", "Вагон", "Ракета", "Молекула", "Жидкость",
+    "Кристалл", "Маятник", "Проводник", "Линза", "Поршень",
+)
+_CENTRAL_VERBS = (
+    "движется", "расширяется", "нагревается", "деформируется", "колеблется",
+    "ускоряется", "тормозит", "вращается", "сжимается", "смещается",
+)
+_CENTRAL_ADVERBS = (
+    "равномерно", "постепенно", "заметно", "медленно", "быстро",
+    "прямолинейно", "периодически", "непрерывно", "обратимо", "необратимо",
+)
+_LONG_CENTRAL_TEXT = " ".join(
+    f"{_CENTRAL_NOUNS[index % len(_CENTRAL_NOUNS)]} "
+    f"{_CENTRAL_VERBS[(index * 3) % len(_CENTRAL_VERBS)]} "
+    f"{_CENTRAL_ADVERBS[(index * 7) % len(_CENTRAL_ADVERBS)]} "
+    f"относительно соседнего участка цепи номер {index}."
+    for index in range(1, 101)
+)
+
+#: Unrelated context text without digits (numbers would add a second issue).
+_OTHER_TEXT = (
+    "Многочленом называется сумма одночленов, а приведённым многочленом — "
+    "такой, у которого старший коэффициент равен единице и все подобные "
+    "слагаемые уже соединены между собой в окончательной записи выражения. "
+) * 3
+
+LONG_CENTRAL_ID = "B000100"
+LONG_WINDOW_SIZE = len(_LONG_CENTRAL_TEXT)
+VERBATIM_SLICE = _LONG_CENTRAL_TEXT[2000:2120]
+
+
+def _long_window(make_block):
+    return [
+        make_block("B000099", _OTHER_TEXT, order=99),
+        make_block(LONG_CENTRAL_ID, _LONG_CENTRAL_TEXT, order=100),
+        make_block("B000101", _OTHER_TEXT, order=101),
+    ]
+
+
+def test_verbatim_excerpt_of_the_central_block_scores_about_one(
+    config_factory, make_block
+):
+    assert LONG_WINDOW_SIZE > 4000  # the window really is long
+    assert len(VERBATIM_SLICE) == 120
+    validator = Validator(config_factory(verify_grounding=True, grounding_min=0.9), None)
+    result = validator.validate(
+        _record(text=VERBATIM_SLICE, block_id=LONG_CENTRAL_ID),
+        _long_window(make_block),
+        LONG_CENTRAL_ID,
+    )
+    assert result.ok, result.error_text()
+
+
+def test_record_copied_from_a_context_block_is_rejected(config_factory, make_block):
+    validator = Validator(config_factory(verify_grounding=True, grounding_min=0.3), None)
+    copied = _OTHER_TEXT[10:130]
+    result = validator.validate(
+        _record(text=copied, block_id=LONG_CENTRAL_ID),
+        _long_window(make_block),
+        LONG_CENTRAL_ID,
+    )
+    assert not result.ok
+    assert _codes(result) == [E_NOT_GROUNDED]
+    assert "сходство" in result.error_text()
+    # The numeric score is still part of the issue, for the repair prompt.
+    assert any(char.isdigit() for char in result.error_text().split("сходство")[1])
+
+
+def test_paraphrased_record_still_passes_the_default_threshold(config_factory, window):
+    validator = Validator(config_factory(verify_grounding=True), None)
+    record = _record(
+        text="Сумма цифр числа делится на 3 — тогда и само число делится на 3."
+    )
+    result = validator.validate(record, window, CENTRAL_ID)
+    assert result.ok, result.error_text()
+
+
+def test_empty_record_never_raises_with_grounding_enabled(config_factory, window):
+    validator = Validator(config_factory(verify_grounding=True), None)
+    result = validator.validate(_record(text="   "), window, CENTRAL_ID)
+    assert isinstance(result, ValidationResult)
+    assert _codes(result) == [E_TEXT_EMPTY]
+
+
+def test_missing_central_block_falls_back_to_the_whole_window(config_factory, window):
+    validator = Validator(config_factory(verify_grounding=True, grounding_min=0.3), None)
+    # central_id is absent from the window: the whole window is the reference.
+    result = validator.validate(_record(), window, "B999999")
+    assert isinstance(result, ValidationResult)
+    assert E_NOT_GROUNDED not in _codes(result)
+
+
+def test_number_must_come_from_the_central_block(config_factory, make_block):
+    central = "Скорость света в вакууме постоянна и не зависит от движения источника."
+    neighbour = "Скорость света в вакууме равна 299792458 м/с по результатам измерений."
+    window = [
+        make_block("B000201", neighbour, order=201),
+        make_block("B000202", central, order=202),
+    ]
+    validator = Validator(config_factory(verify_grounding=True, grounding_min=0.3), None)
+    record = _record(
+        text=central + " Она равна 299792458 м/с.",
+        block_id="B000202",
+    )
+    result = validator.validate(record, window, "B000202")
+    assert not result.ok
+    assert _codes(result) == [E_NOT_GROUNDED]
+    assert "299792458" in result.error_text()
+
+
+# --------------------------------------------------------------------------- #
+# Grouped digits: "10 000", "1 234,5", NBSP and narrow NBSP
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("1,5", "1.5"),
+        ("1.5", "1.5"),
+        ("007", "7"),
+        ("10000", "10000"),
+        ("10 000", "10000"),
+        ("10\u00a0000", "10000"),
+        ("10\u202f000", "10000"),
+        ("1 234,5", "1234.5"),
+        ("1\u00a0234.5", "1234.5"),
+    ],
+)
+def test_canonical_number_handles_grouped_digits(raw, expected):
+    assert _canonical_number(raw) == expected
+
+
+def test_number_values_agree_on_grouped_and_plain_forms():
+    assert "10000" in _number_values("масса 10 000 кг")
+    assert "10000" in _number_values("масса 10\u00a0000 кг")
+    assert "1234.5" in _number_values("объём 1 234,5 см³")
+
+
+@pytest.mark.parametrize(
+    ("record_text", "block_text"),
+    [
+        ("масса равна 10000 кг", "масса равна 10 000 кг"),
+        ("масса равна 10 000 кг", "масса равна 10000 кг"),
+        ("масса равна 10\u00a0000 кг", "масса равна 10000 кг"),
+        ("масса равна 10000 кг", "масса равна 10\u00a0000 кг"),
+        ("масса равна 10000 кг", "масса равна 10\u202f000 кг"),
+        ("объём равен 1 234,5 см³", "объём равен 1234.5 см³"),
+        ("объём равен 1234,5 см³", "объём равен 1 234,5 см³"),
+    ],
+)
+def test_missing_numbers_treats_grouped_digits_as_equal(record_text, block_text):
+    assert _missing_numbers(record_text, block_text) == []
+    assert _missing_numbers(block_text, record_text) == []
+
+
+def test_grouped_number_in_record_is_grounded(config_factory, make_block):
+    central = "Плотность воды при 4 °C равна 1000 кг/м³."
+    window = [make_block("B000301", central, order=301)]
+    validator = Validator(config_factory(verify_grounding=True, grounding_min=0.0), None)
+    record = _record(
+        label="численный факт",
+        summary="Плотность воды",
+        text="Плотность воды при 4 °C равна 1 000 кг/м³.",
+        block_id="B000301",
+    )
+    result = validator.validate(record, window, "B000301")
+    assert result.ok, result.error_text()
+
+
+def test_grouped_number_in_block_is_grounded(config_factory, make_block):
+    central = "Масса образца равна 10 000 кг при нормальных условиях."
+    window = [make_block("B000302", central, order=302)]
+    validator = Validator(config_factory(verify_grounding=True, grounding_min=0.0), None)
+    record = _record(
+        label="численный факт",
+        summary="Масса образца",
+        text="Масса образца равна 10000 кг при нормальных условиях.",
+        block_id="B000302",
+    )
+    result = validator.validate(record, window, "B000302")
+    assert result.ok, result.error_text()
 
 
 # --------------------------------------------------------------------------- #

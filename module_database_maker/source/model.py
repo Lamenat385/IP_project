@@ -80,11 +80,51 @@ def _strip_thinking(text: str) -> str:
     return cleaned
 
 
+def _json_spans(text: str) -> list[str]:
+    """Balanced JSON-looking spans (objects and arrays) in ``text``, in order.
+
+    String literals are respected, so a brace inside a JSON string does not
+    break the scan.  Spans are returned outermost-first in the order they
+    appear, which lets ``parse_response`` skip one broken payload and still
+    find a later valid array.
+    """
+
+    spans: list[str] = []
+    stack: list[str] = []
+    start = 0
+    in_string = False
+    escaped = False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "{[":
+            if not stack:
+                start = index
+            stack.append(char)
+        elif char in "}]":
+            if stack:
+                stack.pop()
+                if not stack:
+                    spans.append(text[start:index + 1])
+    return spans
+
+
 def _json_candidates(text: str) -> list[str]:
     """Return plausible JSON substrings, most specific first."""
 
     stripped = text.strip()
     candidates = [stripped]
+    for span in _json_spans(stripped):
+        if span not in candidates:
+            candidates.append(span)
     for opener, closer in (("{", "}"), ("[", "]")):
         start = stripped.find(opener)
         stop = stripped.rfind(closer)
@@ -135,8 +175,11 @@ def parse_response(content: str) -> list[ModelRecord]:
     """Turn model output into records (CONTRACT 6.6).
 
     Accepts ``{"records": [...]}`` or a bare array, tolerates think blocks,
-    ```json fences and prose around the payload.  Raises ``ModelParseError``
-    for anything else.  An empty array is valid.
+    ```json fences and prose around the payload.  Every candidate substring is
+    tried in turn: a candidate that is valid JSON but has a malformed record is
+    skipped instead of aborting the whole parse.  The first fully valid payload
+    wins; when none is valid ``ModelParseError`` is raised with the last error
+    as its cause.  An empty array is valid.
     """
 
     if not isinstance(content, str) or not content.strip():
@@ -150,11 +193,13 @@ def parse_response(content: str) -> list[ModelRecord]:
     for candidate in _json_candidates(text):
         try:
             payload = json.loads(candidate)
-        except (json.JSONDecodeError, ValueError) as exc:
+            items = _payload_records(payload)
+            return [
+                _record_from_item(item, index) for index, item in enumerate(items)
+            ]
+        except (ModelParseError, json.JSONDecodeError, ValueError) as exc:
             last_error = exc
             continue
-        items = _payload_records(payload)
-        return [_record_from_item(item, index) for index, item in enumerate(items)]
 
     snippet = text.strip().replace("\n", " ")[:200]
     raise ModelParseError(

@@ -3,12 +3,17 @@
 Every ``E_*`` code from the table is implemented here.  Validation never
 raises: a broken record, a broken journal or an unexpected error turns into a
 failed ``ValidationResult`` so one bad record cannot stop a run.
+
+Grounding is a length-independent *containment* of the record in the central
+block: the share of the record's character trigrams that also occur in that
+block, so a verbatim excerpt scores 1.0 no matter how large the window is.
+Numbers are compared after removing digit-group separators, so ``10 000`` and
+``10000`` are the same value.
 """
 
 from __future__ import annotations
 
 import logging
-import math
 import re
 from collections import Counter
 from collections.abc import Sequence
@@ -32,7 +37,16 @@ _DEFAULT_MAX_SUMMARY_CHARS = 200
 _DEFAULT_MIN_TEXT_CHARS = 20
 _DEFAULT_GROUNDING_MIN = 0.30
 
-_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*", re.UNICODE)
+#: A number is either plain (``1000``, ``1234.5``, ``1,5``) or grouped with
+#: spaces (``10 000``, ``1 234,5``, including NBSP/U+202F/U+2009).  The grouped
+#: form is tried first: a separator followed by exactly three digits.
+_GROUP_SEP_CLASS = " \u00a0\u202f\u2009"
+_GROUP_SEP_RE = re.compile(f"[{_GROUP_SEP_CLASS}]")
+_NUMBER_RE = re.compile(
+    rf"\d{{1,3}}(?:[{_GROUP_SEP_CLASS}]\d{{3}})+(?:[.,]\d+)?"
+    r"|\d+(?:[.,]\d+)*",
+    re.UNICODE,
+)
 
 #: "See above / same place" style references in a summary (TASK 31).
 #: ``(?<!\d\s)`` keeps the unit "см." ("5 см.") from matching as "см.".
@@ -136,23 +150,32 @@ def _trigram_counts(text: str) -> Counter[str]:
     return Counter(normalized[i:i + 3] for i in range(len(normalized) - 2))
 
 
-def _cosine(left: Counter[str], right: Counter[str]) -> float:
-    if not left or not right:
+def _trigram_containment(record: Counter[str], reference: Counter[str]) -> float:
+    """Share of the record's trigrams that occur in the reference text.
+
+    The result is length-independent and lies in ``[0, 1]``: a verbatim
+    excerpt of the reference scores ``1.0`` however long the reference is,
+    while text taken from a different block scores near ``0``.  An empty
+    record (or an empty reference) scores ``0.0``.
+    """
+
+    total = sum(record.values())
+    if total <= 0 or not reference:
         return 0.0
-    shared = sum(count * right.get(gram, 0) for gram, count in left.items())
-    if shared <= 0:
-        return 0.0
-    norm_left = math.sqrt(sum(count * count for count in left.values()))
-    norm_right = math.sqrt(sum(count * count for count in right.values()))
-    if norm_left <= 0 or norm_right <= 0:
-        return 0.0
-    return shared / (norm_left * norm_right)
+    shared = sum(
+        min(count, reference.get(gram, 0)) for gram, count in record.items()
+    )
+    return shared / total
 
 
 def _canonical_number(raw: str) -> str:
-    """Normalize ``1,50`` / ``1.5`` / ``007`` to one comparable string."""
+    """Normalize ``1,50`` / ``1.5`` / ``007`` to one comparable string.
 
-    cleaned = raw.replace(",", ".").rstrip(".")
+    Digit-group separators are removed first, so ``10 000`` and ``10\u00a0000``
+    canonicalize to ``10000``.
+    """
+
+    cleaned = _GROUP_SEP_RE.sub("", raw).replace(",", ".").rstrip(".")
     try:
         value = float(cleaned)
     except ValueError:
@@ -163,6 +186,8 @@ def _canonical_number(raw: str) -> str:
 
 
 def _number_values(text: str) -> set[str]:
+    """All numbers in ``text`` in both raw and canonical form."""
+
     values: set[str] = set()
     for match in _NUMBER_RE.finditer(text or ""):
         raw = match.group(0)
@@ -171,14 +196,33 @@ def _number_values(text: str) -> set[str]:
     return values
 
 
-def _missing_numbers(text: str, window_text: str) -> list[str]:
-    available = _number_values(window_text)
+def _missing_numbers(text: str, reference_text: str) -> list[str]:
+    """Numbers of ``text`` that do not occur in ``reference_text``."""
+
+    available = _number_values(reference_text)
     missing: set[str] = set()
     for match in _NUMBER_RE.finditer(text or ""):
         raw = match.group(0)
         if raw not in available and _canonical_number(raw) not in available:
             missing.add(raw)
     return sorted(missing)
+
+
+def _reference_text(window: Sequence[Block], central_id: str) -> str:
+    """Text the record must be contained in: the central block, else the window.
+
+    The central block is the only legitimate source of knowledge, so it is the
+    grounding reference.  If it is not in the window (a caller bug) the whole
+    window is used as a best-effort fallback; this never raises.
+    """
+
+    blocks = list(window) if window else []
+    wanted = "" if central_id is None else str(central_id)
+    if wanted:
+        for block in blocks:
+            if str(getattr(block, "id", "")) == wanted:
+                return str(getattr(block, "text", "") or "")
+    return "\n".join(str(getattr(block, "text", "") or "") for block in blocks)
 
 
 class Validator:
@@ -342,25 +386,25 @@ class Validator:
             and text.strip()
             and window_ids
         ):
-            window_text = "\n".join(
-                str(getattr(block, "text", "") or "") for block in window
-            )
+            source_text = _reference_text(window, central_id)
             grounding_min = self._cfg_float("grounding_min", _DEFAULT_GROUNDING_MIN)
-            score = _cosine(_trigram_counts(text), _trigram_counts(window_text))
+            score = _trigram_containment(
+                _trigram_counts(text), _trigram_counts(source_text)
+            )
             if score < grounding_min:
                 issues.append(
                     Issue(
                         E_NOT_GROUNDED,
-                        f"сходство с текстом окна слишком низкое: "
+                        f"сходство с центральным блоком слишком низкое: "
                         f"{score:.3f} < {grounding_min:.3f}",
                     )
                 )
-            missing = _missing_numbers(text, window_text)
+            missing = _missing_numbers(text, source_text)
             if missing:
                 issues.append(
                     Issue(
                         E_NOT_GROUNDED,
-                        f"чисел нет в окне: {', '.join(missing)}",
+                        f"чисел нет в центральном блоке: {', '.join(missing)}",
                     )
                 )
 

@@ -38,30 +38,69 @@ def _count(prompt: str, needle: str) -> int:
 
 
 def test_prompt_contains_exactly_five_blocks_and_one_central_marker(make_block):
-    prompt = build_user_prompt(_window(make_block, 9), "B000005")
+    window = _window(make_block, 5)
+    prompt = build_user_prompt(window, "B000003")
 
     assert _count(prompt, "<<<BLOCK ") == 5
     assert _count(prompt, "| ЦЕНТРАЛЬНЫЙ>>>") == 1
     assert _count(prompt, "| КОНТЕКСТ ДО>>>") == 2
     assert _count(prompt, "| КОНТЕКСТ ПОСЛЕ>>>") == 2
-    assert "Центральный блок: B000005" in prompt
-    assert "Извлеки знания только из центрального блока B000005" in prompt
+    assert "Центральный блок: B000003" in prompt
+    assert "Извлеки знания только из центрального блока B000003" in prompt
 
     # Blocks are rendered in order around the central one.
-    ids = ["B000003", "B000004", "B000005", "B000006", "B000007"]
+    ids = ["B000001", "B000002", "B000003", "B000004", "B000005"]
     positions = [prompt.index(f"<<<BLOCK {block_id} |") for block_id in ids]
     assert positions == sorted(positions)
-    assert "<<<BLOCK B000005 | ЦЕНТРАЛЬНЫЙ>>>" in prompt
-    assert "B000002 |" not in prompt
-    assert "B000008 |" not in prompt
+    assert "<<<BLOCK B000003 | ЦЕНТРАЛЬНЫЙ>>>" in prompt
 
 
-def test_prompt_clips_extra_blocks_around_the_centre(make_block):
-    prompt = build_user_prompt(_window(make_block, 9), "B000005")
-    assert "Уникальный текст блока 3" in prompt
-    assert "Уникальный текст блока 7" in prompt
-    assert "Уникальный текст блока 2" not in prompt
-    assert "Уникальный текст блока 8" not in prompt
+def test_prompt_renders_seven_blocks_without_clipping(make_block):
+    # --window 3 in the pipeline means seven blocks; nothing may be dropped.
+    window = _window(make_block, 7)
+    prompt = build_user_prompt(window, "B000004")
+
+    assert _count(prompt, "<<<BLOCK ") == 7
+    assert _count(prompt, "| ЦЕНТРАЛЬНЫЙ>>>") == 1
+    assert _count(prompt, "| КОНТЕКСТ ДО>>>") == 3
+    assert _count(prompt, "| КОНТЕКСТ ПОСЛЕ>>>") == 3
+    for block in window:
+        assert block.text in prompt
+    assert prompt.index("<<<BLOCK B000004 | ЦЕНТРАЛЬНЫЙ>>>") < prompt.index(
+        "<<<BLOCK B000005 |"
+    )
+    # The marker sits at the right position: three blocks before it, three
+    # after it.
+    markers = prompt.split("<<<BLOCK ")[1:]
+    assert markers[3].startswith("B000004 | ЦЕНТРАЛЬНЫЙ>>>")
+
+
+def test_prompt_renders_three_blocks_without_clipping(make_block):
+    window = _window(make_block, 3)
+    prompt = build_user_prompt(window, "B000002")
+
+    assert _count(prompt, "<<<BLOCK ") == 3
+    assert _count(prompt, "| ЦЕНТРАЛЬНЫЙ>>>") == 1
+    assert _count(prompt, "| КОНТЕКСТ ДО>>>") == 1
+    assert _count(prompt, "| КОНТЕКСТ ПОСЛЕ>>>") == 1
+    assert window[0].text in prompt
+    assert window[2].text in prompt
+
+
+def test_prompt_keeps_the_order_it_is_given(make_block):
+    window = _window(make_block, 5)
+    shuffled = [window[2], window[0], window[4], window[1], window[3]]
+
+    prompt = build_user_prompt(shuffled, "B000003")
+
+    assert _count(prompt, "<<<BLOCK ") == 5
+    rendered = [block for block in shuffled if f"<<<BLOCK {block.id} |" in prompt]
+    assert [block.id for block in rendered] == [block.id for block in shuffled]
+    positions = [prompt.index(f"<<<BLOCK {block.id} |") for block in rendered]
+    assert positions == sorted(positions)
+    assert prompt.index("<<<BLOCK B000003 | ЦЕНТРАЛЬНЫЙ>>>") < prompt.index(
+        "<<<BLOCK B000001 |"
+    )
 
 
 def test_prompt_fewer_blocks_at_document_edges(make_block):
@@ -74,8 +113,8 @@ def test_prompt_fewer_blocks_at_document_edges(make_block):
     assert _count(first, "| КОНТЕКСТ ПОСЛЕ>>>") == 2
 
     last = build_user_prompt(window, "B000005")
-    assert _count(last, "<<<BLOCK ") == 3
-    assert _count(last, "| КОНТЕКСТ ДО>>>") == 2
+    assert _count(last, "<<<BLOCK ") == 5
+    assert _count(last, "| КОНТЕКСТ ДО>>>") == 4
     assert _count(last, "| КОНТЕКСТ ПОСЛЕ>>>") == 0
 
     single = build_user_prompt(window[2:3], "B000003")
@@ -111,10 +150,10 @@ def test_prompt_does_not_leak_journal_or_previous_answers(make_block):
 def test_prompt_renders_only_window_text(make_block):
     window = _window(make_block, 9)
     prompt = build_user_prompt(window, "B000005")
-    for block in window[2:7]:
+    # The entire window is rendered: no silently dropped blocks.
+    for block in window:
         assert block.text in prompt
-    assert window[1].text not in prompt
-    assert window[7].text not in prompt
+    assert _count(prompt, "<<<BLOCK ") == 9
 
 
 # --------------------------------------------------------------------------- #
@@ -158,7 +197,7 @@ def test_repair_prompt_without_issue_text_still_renders(make_block):
 
 def test_prompt_version_is_a_string_version():
     assert isinstance(PROMPT_VERSION, str)
-    assert PROMPT_VERSION == "2"
+    assert PROMPT_VERSION == "3"
 
 
 def test_system_prompt_covers_the_contract_rules():
@@ -173,6 +212,33 @@ def test_system_prompt_covers_the_contract_rules():
     # No journal/previous-record material is part of the system prompt.
     assert "e000" not in lowered
     assert "предыдущие ответы" in lowered  # mentioned as forbidden, not included
+
+
+def test_system_prompt_requires_complete_numeric_facts():
+    lowered = SYSTEM_PROMPT.lower()
+    assert "численный факт" in lowered
+    # The value alone is not enough: object, unit and conditions are required.
+    assert "единиц" in lowered
+    assert "услови" in lowered
+    assert "объект" in lowered
+    assert "голое число" in lowered
+
+
+def test_system_prompt_requires_complete_skills():
+    lowered = SYSTEM_PROMPT.lower()
+    assert "умение" in lowered
+    # An action plus its object and conditions, not a bare verb.
+    assert "объект" in lowered
+    assert "услови" in lowered or "критери" in lowered
+    assert "голый глагол" in lowered
+    assert "амперметр" in lowered
+
+
+def test_system_prompt_keeps_conditions_and_exceptions_for_rules():
+    lowered = SYSTEM_PROMPT.lower()
+    assert "закон" in lowered
+    assert "условие и следствие" in lowered
+    assert "исключен" in lowered or "ограничен" in lowered
 
 
 def test_records_schema_matches_labels_and_contract():
