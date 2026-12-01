@@ -1,0 +1,192 @@
+"""Tests for the extraction prompts and the structured-output schema (CONTRACT 6.5)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from source.prompts import (
+    PROMPT_VERSION,
+    RECORDS_SCHEMA,
+    SYSTEM_PROMPT,
+    build_repair_prompt,
+    build_user_prompt,
+)
+from source.schema import LABELS, ModelRecord
+
+
+def _window(make_block, count: int = 9):
+    return [
+        make_block(
+            f"B{index:06d}",
+            f"Уникальный текст блока {index}: определение, свойство и пример знания.",
+            order=index,
+            heading_path=("Глава 1", f"§ {index}"),
+        )
+        for index in range(1, count + 1)
+    ]
+
+
+def _count(prompt: str, needle: str) -> int:
+    return prompt.count(needle)
+
+
+# --------------------------------------------------------------------------- #
+# Window rendering
+# --------------------------------------------------------------------------- #
+
+
+def test_prompt_contains_exactly_five_blocks_and_one_central_marker(make_block):
+    prompt = build_user_prompt(_window(make_block, 9), "B000005")
+
+    assert _count(prompt, "<<<BLOCK ") == 5
+    assert _count(prompt, "| ЦЕНТРАЛЬНЫЙ>>>") == 1
+    assert _count(prompt, "| КОНТЕКСТ ДО>>>") == 2
+    assert _count(prompt, "| КОНТЕКСТ ПОСЛЕ>>>") == 2
+    assert "Центральный блок: B000005" in prompt
+    assert "Извлеки знания только из центрального блока B000005" in prompt
+
+    # Blocks are rendered in order around the central one.
+    ids = ["B000003", "B000004", "B000005", "B000006", "B000007"]
+    positions = [prompt.index(f"<<<BLOCK {block_id} |") for block_id in ids]
+    assert positions == sorted(positions)
+    assert "<<<BLOCK B000005 | ЦЕНТРАЛЬНЫЙ>>>" in prompt
+    assert "B000002 |" not in prompt
+    assert "B000008 |" not in prompt
+
+
+def test_prompt_clips_extra_blocks_around_the_centre(make_block):
+    prompt = build_user_prompt(_window(make_block, 9), "B000005")
+    assert "Уникальный текст блока 3" in prompt
+    assert "Уникальный текст блока 7" in prompt
+    assert "Уникальный текст блока 2" not in prompt
+    assert "Уникальный текст блока 8" not in prompt
+
+
+def test_prompt_fewer_blocks_at_document_edges(make_block):
+    window = _window(make_block, 5)
+
+    first = build_user_prompt(window[:3], "B000001")
+    assert _count(first, "<<<BLOCK ") == 3
+    assert _count(first, "| КОНТЕКСТ ДО>>>") == 0
+    assert _count(first, "| ЦЕНТРАЛЬНЫЙ>>>") == 1
+    assert _count(first, "| КОНТЕКСТ ПОСЛЕ>>>") == 2
+
+    last = build_user_prompt(window, "B000005")
+    assert _count(last, "<<<BLOCK ") == 3
+    assert _count(last, "| КОНТЕКСТ ДО>>>") == 2
+    assert _count(last, "| КОНТЕКСТ ПОСЛЕ>>>") == 0
+
+    single = build_user_prompt(window[2:3], "B000003")
+    assert _count(single, "<<<BLOCK ") == 1
+    assert _count(single, "| ЦЕНТРАЛЬНЫЙ>>>") == 1
+
+
+def test_prompt_rejects_empty_window_and_unknown_central_block(make_block):
+    window = _window(make_block, 3)
+    with pytest.raises(ValueError):
+        build_user_prompt([], "B000001")
+    with pytest.raises(ValueError):
+        build_user_prompt(window, "B999999")
+
+
+def test_prompt_does_not_leak_journal_or_previous_answers(make_block):
+    window = _window(make_block, 5)
+    prompt = build_user_prompt(window, "B000003").lower()
+
+    assert "e000001" not in prompt
+    assert "journal" not in prompt
+    assert "журнал" not in prompt
+    assert "предыдущ" not in prompt
+    assert "конспект" not in prompt
+    assert "оглавлен" not in prompt
+    assert "прошлый ответ" not in prompt
+
+    # Every rendered block text appears exactly once.
+    for block in window[1:4]:
+        assert prompt.count(block.text.lower()) == 1
+
+
+def test_prompt_renders_only_window_text(make_block):
+    window = _window(make_block, 9)
+    prompt = build_user_prompt(window, "B000005")
+    for block in window[2:7]:
+        assert block.text in prompt
+    assert window[1].text not in prompt
+    assert window[7].text not in prompt
+
+
+# --------------------------------------------------------------------------- #
+# Repair prompt
+# --------------------------------------------------------------------------- #
+
+
+def test_repair_prompt_keeps_the_window_and_the_rejected_record(make_block):
+    window = _window(make_block, 5)
+    central = "B000003"
+    invalid = ModelRecord(
+        label="теорема",
+        summary="См. выше",
+        text="Коротко",
+        block_id="B000009",
+    )
+    issues = ["E_LABEL: метка недопустима", "E_BLOCK_NOT_CENTRAL: блок не центральный"]
+
+    prompt = build_repair_prompt(window, central, invalid, issues)
+
+    assert build_user_prompt(window, central) in prompt
+    payload = json.dumps(invalid.as_dict(), ensure_ascii=False, sort_keys=True)
+    assert payload in prompt
+    for issue in issues:
+        assert f"- {issue}" in prompt
+    assert "Предыдущий ответ был отклонён проверкой" in prompt
+    assert "ровно одной исправленной записью" in prompt
+
+
+def test_repair_prompt_without_issue_text_still_renders(make_block):
+    window = _window(make_block, 3)
+    invalid = ModelRecord(label="умение", summary="Измерять", text="Измерять силу тока.", block_id="B000002")
+    prompt = build_repair_prompt(window, "B000002", invalid, [])
+    assert "(нет описания ошибки)" in prompt
+
+
+# --------------------------------------------------------------------------- #
+# System prompt and output schema
+# --------------------------------------------------------------------------- #
+
+
+def test_prompt_version_is_a_string_version():
+    assert isinstance(PROMPT_VERSION, str)
+    assert PROMPT_VERSION == "1"
+
+
+def test_system_prompt_covers_the_contract_rules():
+    lowered = SYSTEM_PROMPT.lower()
+    for label in LABELS:
+        assert label in lowered
+    assert "центральн" in lowered
+    assert "block_id" in lowered
+    assert "json" in lowered
+    assert "пустой массив" in lowered
+    assert "атомарн" in lowered or "одна запись" in lowered
+    # No journal/previous-record material is part of the system prompt.
+    assert "e000" not in lowered
+    assert "предыдущие ответы" in lowered  # mentioned as forbidden, not included
+
+
+def test_records_schema_matches_labels_and_contract():
+    assert json.dumps(RECORDS_SCHEMA)  # plain JSON-serializable structure
+
+    records = RECORDS_SCHEMA["properties"]["records"]
+    assert records["type"] == "array"
+    item = records["items"]
+    assert item["type"] == "object"
+    assert item["required"] == ["label", "summary", "text", "block_id"]
+    assert item["properties"]["label"]["enum"] == list(LABELS)
+    assert item["properties"]["label"]["type"] == "string"
+    assert item["properties"]["summary"]["type"] == "string"
+    assert item["properties"]["text"]["type"] == "string"
+    assert item["properties"]["block_id"]["type"] == "string"
+    assert RECORDS_SCHEMA["required"] == ["records"]
+    assert set(RECORDS_SCHEMA) == {"type", "properties", "required"}
