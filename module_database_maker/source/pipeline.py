@@ -13,7 +13,9 @@ only ever sees block text (CONTRACT 6.5, TASK 15).
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import os
 import shutil
 import statistics
 import time
@@ -22,13 +24,32 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .blocks import build_blocks, load_blocks, save_blocks, window_for
+from .blocks import (
+    build_blocks,
+    discover_documents,
+    load_blocks,
+    save_blocks,
+    window_for,
+)
 from .config import Config
 from .journal import Journal, StateStore
 from .model import Extractor, ModelError, ModelReply, ModelUnavailable
 from .prompts import PROMPT_VERSION
 from .schema import Block, ModelRecord, Record, normalize_label
-from .validation import E_DUPLICATE, Validator, ValidationResult
+from .validation import (
+    E_DUPLICATE,
+    E_LABEL,
+    E_NOT_GROUNDED,
+    E_NUMERIC_NO_VALUE,
+    E_SUMMARY_EMPTY,
+    E_SUMMARY_REFERENCE,
+    E_SUMMARY_TOO_LONG,
+    E_TEXT_EMPTY,
+    E_TEXT_REFERENCE,
+    E_TEXT_SHORT,
+    Validator,
+    ValidationResult,
+)
 
 #: ``journal.json`` (readable JSON array) next to ``journal.jsonl``.
 SNAPSHOT_NAME = "journal.json"
@@ -44,6 +65,54 @@ RESUME_OPTION_KEYS: tuple[str, ...] = (
     "grounding_min",
     "verify_grounding",
 )
+
+#: Validation codes a repair round trip may try to fix.  Structural problems
+#: (duplicate record, block id outside the window / not the central one,
+#: internal failure) are not the model's fault and must reject immediately:
+#: sending them to the model wastes a call and can never make the record valid.
+REPAIRABLE_CODES: frozenset[str] = frozenset(
+    {
+        E_LABEL,
+        E_SUMMARY_EMPTY,
+        E_SUMMARY_TOO_LONG,
+        E_SUMMARY_REFERENCE,
+        E_TEXT_EMPTY,
+        E_TEXT_SHORT,
+        E_TEXT_REFERENCE,
+        E_NUMERIC_NO_VALUE,
+        E_NOT_GROUNDED,
+    }
+)
+
+
+def _blocks_digest(blocks: list[Block], meta: dict[str, Any]) -> str:
+    """Hash the *content* of the blocks, not the volatile ``blocks.json`` bytes.
+
+    ``blocks.json`` also stores ``created_at``, absolute document paths and the
+    splitter options/statistics, which change without changing the blocks.  Only
+    the fields that decide how a block is processed (id, doc, heading, offsets,
+    text) plus the input hash and the block options enter the digest, so a
+    rebuilt-but-identical ``blocks.json`` stays resumable.
+    """
+    payload = {
+        "input_sha256": str(meta.get("input_sha256") or ""),
+        "options": meta.get("options") or {},
+        "blocks": [
+            {
+                "id": block.id,
+                "doc": block.doc,
+                "heading_path": list(getattr(block, "heading_path", ()) or ()),
+                "char_start": int(getattr(block, "char_start", 0) or 0),
+                "char_end": int(getattr(block, "char_end", 0) or 0),
+                "text": block.text,
+            }
+            for block in blocks
+        ],
+    }
+    canonical = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def utc_now() -> str:
@@ -169,6 +238,63 @@ class Pipeline:
 
     # -- blocks -----------------------------------------------------------
 
+    @staticmethod
+    def _normalized_paths(paths: Any) -> set[str]:
+        """Normalized absolute path keys, so spellings/case do not matter."""
+        keys: set[str] = set()
+        for item in paths or ():
+            if item is None:
+                continue
+            try:
+                keys.add(os.path.normcase(os.path.abspath(str(item))))
+            except (OSError, TypeError, ValueError):  # pragma: no cover - defensive
+                keys.add(os.path.normcase(str(item)))
+        return keys
+
+    def _blocks_match_inputs(self, meta: dict[str, Any]) -> bool:
+        """Whether the loaded ``blocks.json`` was built from these inputs.
+
+        ``blocks.json`` stores the resolved document paths (``meta["documents"]``)
+        and, in newer versions, the requested inputs (``meta["input_paths"]``).
+        Missing metadata means "cannot tell" and is treated as matching, which
+        keeps hand-written fixtures resumable.
+        """
+        cfg = self.cfg
+        stored_paths = meta.get("input_paths")
+        if isinstance(stored_paths, (list, tuple)) and stored_paths:
+            stored = self._normalized_paths(stored_paths)
+            current = self._normalized_paths(cfg.input_paths)
+            return stored == current
+
+        documents = meta.get("documents")
+        if not isinstance(documents, (list, tuple)):
+            return True
+        stored_docs = [
+            document.get("path")
+            for document in documents
+            if isinstance(document, dict) and document.get("path")
+        ]
+        if not stored_docs:
+            return True
+        # ``discover_documents`` raises ``FileNotFoundError`` for an unusable
+        # input path; run.py turns that into exit code 2.
+        discovered = discover_documents(cfg.input_paths, cfg.recursive)
+        return self._normalized_paths(stored_docs) == self._normalized_paths(discovered)
+
+    def _build_blocks(self, path: Path) -> tuple[list[Block], dict[str, Any]]:
+        """Build ``blocks.json`` from ``cfg.input_paths`` and save it."""
+        cfg = self.cfg
+        self.logger.info("building blocks from %s", [str(item) for item in cfg.input_paths])
+        blocks, meta = build_blocks(cfg.input_paths, cfg)
+        save_blocks(path, blocks, meta)
+        documents = len(meta.get("documents") or [])
+        self.logger.info(
+            "blocks built: %d block(s), %d document(s) -> %s",
+            len(blocks), documents, path,
+        )
+        self._emit("blocks_built", blocks=len(blocks), documents=documents, path=str(path))
+        return blocks, meta
+
     def _prepare_blocks(self) -> tuple[list[Block], dict[str, Any]]:
         """Build or load ``blocks.json`` and remember both hashes."""
         cfg = self.cfg
@@ -176,28 +302,57 @@ class Pipeline:
         assert path is not None
 
         rebuild = bool(cfg.force or cfg.rebuild_blocks or not Path(path).exists())
-        if rebuild:
-            self.logger.info("building blocks from %s", [str(item) for item in cfg.input_paths])
-            blocks, meta = build_blocks(cfg.input_paths, cfg)
-            save_blocks(path, blocks, meta)
-            documents = len(meta.get("documents") or [])
-            self.logger.info(
-                "blocks built: %d block(s), %d document(s) -> %s",
-                len(blocks), documents, path,
-            )
-            self._emit("blocks_built", blocks=len(blocks), documents=documents, path=str(path))
-        else:
+        if not rebuild:
             blocks, meta = load_blocks(path)
-            self.logger.info("blocks loaded: %d block(s) from %s", len(blocks), path)
-            self._emit("blocks_loaded", blocks=len(blocks), path=str(path))
+            if self._blocks_match_inputs(meta):
+                self.logger.info("blocks loaded: %d block(s) from %s", len(blocks), path)
+                self._emit("blocks_loaded", blocks=len(blocks), path=str(path))
+                self.input_sha256 = str(meta.get("input_sha256") or "")
+                self.blocks_sha256 = _blocks_digest(blocks, meta)
+                return blocks, meta
+
+            if cfg.resume or cfg.retry_failed:
+                requested = ", ".join(str(item) for item in cfg.input_paths)
+                raise SystemExit(
+                    f"cannot resume: {path} was built from different inputs "
+                    f"({self._describe_stored_inputs(meta)}), but this run asks for "
+                    f"{requested}; use --rebuild-blocks to rebuild it from these "
+                    "inputs (or --force to back the journal up and start over)"
+                )
+
+            self.logger.warning(
+                "%s was built from different inputs (%s) than the requested %s; "
+                "rebuilding it",
+                path,
+                self._describe_stored_inputs(meta),
+                ", ".join(str(item) for item in cfg.input_paths),
+            )
+            self._emit(
+                "blocks_stale",
+                path=str(path),
+                requested=[str(item) for item in cfg.input_paths],
+            )
+            rebuild = True
+
+        if rebuild:
+            blocks, meta = self._build_blocks(path)
 
         self.input_sha256 = str(meta.get("input_sha256") or "")
-        try:
-            self.blocks_sha256 = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-        except OSError as exc:  # pragma: no cover - defensive
-            self.logger.warning("cannot hash blocks file %s: %s", path, exc)
-            self.blocks_sha256 = ""
+        self.blocks_sha256 = _blocks_digest(blocks, meta)
         return blocks, meta
+
+    @staticmethod
+    def _describe_stored_inputs(meta: dict[str, Any]) -> str:
+        """Short human-readable list of what ``blocks.json`` was built from."""
+        stored_paths = meta.get("input_paths")
+        if isinstance(stored_paths, (list, tuple)) and stored_paths:
+            return ", ".join(str(item) for item in stored_paths)
+        names = [
+            str(document.get("name") or document.get("path"))
+            for document in (meta.get("documents") or [])
+            if isinstance(document, dict)
+        ]
+        return ", ".join(names) or "unknown inputs"
 
     def _report_dry_run(self, meta: dict[str, Any]) -> None:
         """Print block statistics; no model call, no journal/state write."""
@@ -348,6 +503,57 @@ class Pipeline:
             return block_count
         return index
 
+    def _check_journal_matches_state(self, stored: dict[str, Any]) -> None:
+        """Cross-check ``state["records"]`` and ``last_block_id`` with the journal.
+
+        A state file that claims more records than the journal has means the
+        journal was deleted/truncated: resuming would silently skip blocks and
+        restart the id sequence, so this is fatal.  The reverse (journal longer
+        than state) is legitimate - the process may have crashed between the
+        journal append and the state save - and only needs a warning.
+        """
+        cfg = self.cfg
+        journal_records = len(self.journal)
+        raw = stored.get("records")
+        try:
+            stored_records = None if raw is None else int(raw)
+        except (TypeError, ValueError):
+            stored_records = None
+            self.logger.warning("state: records=%r is not an integer; ignoring it", raw)
+
+        if stored_records is not None:
+            if stored_records > journal_records:
+                raise SystemExit(
+                    f"cannot resume: {cfg.journal_file} has {journal_records} "
+                    f"record(s) but {cfg.state_file} says {stored_records}; the "
+                    "journal is shorter than the state. restore journal.jsonl "
+                    "(or use --force to back it up and start a new run)"
+                )
+            if stored_records < journal_records:
+                self.logger.warning(
+                    "state records=%d but %s has %d record(s); continuing with the "
+                    "real count (a crash between the journal append and the state "
+                    "save is legitimate)",
+                    stored_records, cfg.journal_file, journal_records,
+                )
+
+        last_block_id = str(stored.get("last_block_id") or "")
+        try:
+            next_index = int(stored.get("next_index", 0) or 0)
+        except (TypeError, ValueError):
+            next_index = 0
+        if last_block_id and next_index > 0:
+            known = {
+                str(getattr(record, "block_id", "") or "")
+                for record in getattr(self.journal, "records", [])
+            }
+            if last_block_id not in known:
+                self.logger.warning(
+                    "state last_block_id=%s does not occur in %s; the state may "
+                    "belong to a different journal",
+                    last_block_id, cfg.journal_file,
+                )
+
     def _prepare_state(self, block_count: int) -> dict[str, Any]:
         """Load journal/state, enforce resume safety and return the live state."""
         cfg = self.cfg
@@ -357,9 +563,12 @@ class Pipeline:
 
         self.journal.load()
         stored = StateStore.load(cfg.state_file)  # type: ignore[arg-type]
+        # ``--retry-failed`` operates on an existing run, so it implies resume:
+        # requiring both flags on the command line made a plain retry unusable.
+        resume_like = bool(cfg.resume or cfg.retry_failed)
 
         if not cfg.force and (stored is not None or len(self.journal) > 0):
-            if not cfg.resume:
+            if not resume_like:
                 where = str(cfg.data_dir)
                 raise SystemExit(
                     f"found an existing run in {where}: "
@@ -371,7 +580,7 @@ class Pipeline:
 
         state = self._blank_state()
 
-        if cfg.resume and not cfg.force:
+        if resume_like and not cfg.force:
             if stored is None:
                 if len(self.journal) > 0:
                     raise SystemExit(
@@ -385,6 +594,7 @@ class Pipeline:
                 )
             else:
                 self._check_compatibility(stored)
+                self._check_journal_matches_state(stored)
                 next_index = self._resume_index(stored, block_count)
                 try:
                     processed = int(stored.get("processed", 0) or 0)
@@ -543,6 +753,17 @@ class Pipeline:
         )
         return candidate, new_result
 
+    @staticmethod
+    def _repairable(result: ValidationResult) -> bool:
+        """Only fixable validation codes may go to the model for repair.
+
+        A duplicate record, a ``block_id`` outside the window or one that is not
+        the central block can never be turned into an acceptable record by the
+        model: the repair reply could only repeat or contradict the same
+        structural problem.  Such records are rejected immediately.
+        """
+        return all(code in REPAIRABLE_CODES for code in result.codes)
+
     def _process_block(
         self,
         block: Block,
@@ -569,6 +790,14 @@ class Pipeline:
             self.logger.error("block %s: extraction failed: %s", central, exc)
             self._emit("block_failed", block_id=central, error=str(exc))
             return True, str(exc)
+        except ValueError as exc:
+            # ``build_user_prompt`` rejects an empty window / a missing central
+            # block with ``ValueError``.  That is a data problem, not a model
+            # outage: fail this block and keep the run going.
+            self._count_call(summary, before)
+            self.logger.error("block %s: cannot build the prompt: %s", central, exc)
+            self._emit("block_failed", block_id=central, error=str(exc))
+            return True, str(exc)
 
         self._count_call(summary, before)
         self._accumulate_tokens(summary, reply)
@@ -578,7 +807,7 @@ class Pipeline:
             result = self.validator.validate(model_record, window, central)
             repaired = False
             used = 0
-            while not result.ok and used < attempts:
+            while not result.ok and used < attempts and self._repairable(result):
                 used += 1
                 outcome = self._repair_once(
                     summary, block, window, model_record, result, used
@@ -594,6 +823,9 @@ class Pipeline:
             else:
                 self._reject(summary, block, model_record, result)
 
+        # The streak counts *empty replies* only: a reply whose records were all
+        # rejected still means the model found something in the text, so it
+        # resets the counter.
         if not reply.records:
             summary.empty_blocks += 1
             self._empty_streak += 1
@@ -631,14 +863,29 @@ class Pipeline:
         cfg = self.cfg
         blocks = self.blocks
         retry_mode = bool(cfg.retry_failed)
+        try:
+            start = int(state.get("next_index", 0) or 0)
+        except (TypeError, ValueError):
+            start = 0
+        failed_ids = {str(item) for item in (state.get("failed_blocks") or [])}
+
+        if not retry_mode and start >= len(blocks) and failed_ids:
+            # A previous run reached the end but could not extract these blocks.
+            # Do not silently report "nothing to do": retry them automatically.
+            self.logger.warning(
+                "resume: no pending block(s) left, but %d block(s) were never "
+                "extracted (%s); retrying them like --retry-failed",
+                len(failed_ids), ", ".join(sorted(failed_ids)),
+            )
+            retry_mode = True
 
         if retry_mode:
-            wanted = {str(item) for item in (state.get("failed_blocks") or [])}
-            indices = [index for index, block in enumerate(blocks) if block.id in wanted]
+            indices = [
+                index for index, block in enumerate(blocks) if block.id in failed_ids
+            ]
             if not indices:
                 self.logger.info("--retry-failed: no failed blocks to retry")
         else:
-            start = int(state.get("next_index", 0) or 0)
             indices = list(range(start, len(blocks)))
 
         if cfg.limit is not None and len(indices) > cfg.limit:
@@ -721,15 +968,27 @@ class Pipeline:
 
         state["records"] = count
         state["updated_at"] = utc_now()
-        complete = int(state.get("next_index", 0) or 0) >= len(self.blocks)
-        if complete:
-            state["processed"] = int(state.get("next_index", 0) or 0)
+        try:
+            next_index = int(state.get("next_index", 0) or 0)
+        except (TypeError, ValueError):
+            next_index = 0
+        failed = [str(item) for item in (state.get("failed_blocks") or [])]
+        # Reaching the last block is not enough: a block that failed extraction
+        # was never extracted, so the run is not finished and --resume must not
+        # report "nothing to do" while silently leaving a hole in the journal.
+        complete = next_index >= len(self.blocks) and not failed
+        if next_index >= len(self.blocks):
+            state["processed"] = next_index
         state["finished"] = bool(complete)
+        if failed:
+            self.logger.warning(
+                "%d block(s) were never extracted and remain in failed_blocks: %s",
+                len(failed), ", ".join(failed),
+            )
         if not state["finished"]:
             self.logger.info(
                 "state is not finished: next_index=%s of %d block(s), failed_blocks=%d",
-                state.get("next_index"), len(self.blocks),
-                len(state.get("failed_blocks") or []),
+                state.get("next_index"), len(self.blocks), len(failed),
             )
         state_file = self.cfg.state_file
         assert state_file is not None

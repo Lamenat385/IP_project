@@ -227,6 +227,30 @@ def test_summary_with_errors_returns_one(tmp_path: Path, monkeypatch, capsys):
     assert "log file:" in captured.out
 
 
+def test_retry_failed_alone_continues_and_returns_zero(
+    tmp_path: Path, monkeypatch, capsys
+):
+    input_dir = make_input(tmp_path)
+
+    def fail(extractor: CliExtractor) -> None:
+        raise ModelError("extract failed after 3 attempt(s)")
+
+    install_extractor(monkeypatch, CliExtractor(on_extract=fail))
+    assert run_module.main(cli_args(input_dir, tmp_path)) == 1
+
+    # --retry-failed alone (no --resume) must continue the existing run.
+    install_extractor(monkeypatch, CliExtractor())
+    code = run_module.main(cli_args(input_dir, tmp_path) + ["--retry-failed"])
+
+    assert code == 0
+    journal = tmp_path / "data" / "journal.jsonl"
+    assert len(journal.read_text(encoding="utf-8").splitlines()) == 3
+    state = (tmp_path / "data" / "state.json").read_text(encoding="utf-8")
+    assert '"failed_blocks": []' in state
+    captured = capsys.readouterr()
+    assert "log file:" in captured.out
+
+
 # --------------------------------------------------------------------------- #
 # import safety
 # --------------------------------------------------------------------------- #

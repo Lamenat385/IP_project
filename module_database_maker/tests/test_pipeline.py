@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from source.blocks import load_blocks
+from source.blocks import build_blocks, load_blocks, save_blocks
 from source.config import Config
 from source.journal import StateStore
 from source.model import ModelError, ModelReply
@@ -135,6 +135,7 @@ class RecordingExtractor:
     def __init__(self, handler=None) -> None:
         self._seen = 0
         self.calls = 0
+        self.repairs = 0
         self.ensure_calls = 0
         self.requests: list[dict[str, object]] = []
         self.handler = handler or self._default
@@ -165,6 +166,7 @@ class RecordingExtractor:
         if kind == "extract":
             prompt = build_user_prompt(window, central_id)
         else:
+            self.repairs += 1
             prompt = build_repair_prompt(window, central_id, invalid, issues)
         self.requests.append(
             {
@@ -203,6 +205,38 @@ def read_state(cfg: Config) -> dict:
     state = StateStore.load(Path(path))
     assert state is not None
     return state
+
+
+def blocks_content_digest(cfg: Config) -> str:
+    """Independent recomputation of the canonical ``blocks_sha256`` recipe.
+
+    Only the block content, the input hash and the block options enter the
+    digest: ``created_at`` and absolute document paths in ``blocks.json`` are
+    volatile and must not invalidate a resume.
+    """
+
+    path = cfg.blocks_file
+    assert path is not None
+    blocks, meta = load_blocks(Path(path))
+    payload = {
+        "input_sha256": str(meta.get("input_sha256") or ""),
+        "options": meta.get("options") or {},
+        "blocks": [
+            {
+                "id": block.id,
+                "doc": block.doc,
+                "heading_path": list(block.heading_path),
+                "char_start": block.char_start,
+                "char_end": block.char_end,
+                "text": block.text,
+            }
+            for block in blocks
+        ],
+    }
+    canonical = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 @pytest.fixture
@@ -261,7 +295,10 @@ def test_happy_path_writes_journal_snapshot_and_state(cfg: Config):
 
     blocks_path = cfg.blocks_file
     assert blocks_path is not None
-    assert state["blocks_sha256"] == hashlib.sha256(
+    assert state["blocks_sha256"] == blocks_content_digest(cfg)
+    # The digest follows the block content, not the volatile file bytes
+    # (created_at, absolute paths), otherwise a rebuild always "differs".
+    assert state["blocks_sha256"] != hashlib.sha256(
         Path(blocks_path).read_bytes()
     ).hexdigest()
 
@@ -420,6 +457,110 @@ def test_repair_exhaustion_rejects_the_record(tmp_path: Path):
     state = read_state(cfg)
     assert state["next_index"] == 3
     assert state["records"] == 2
+
+
+# --------------------------------------------------------------------------- #
+# 4b. repair policy: only fixable codes reach the model
+# --------------------------------------------------------------------------- #
+
+
+def test_duplicate_record_is_rejected_without_a_repair_call(tmp_path: Path, caplog):
+    cfg = make_config(tmp_path, DUPLICATE_DOCUMENTS)
+    shared: dict[str, str] = {}
+
+    def handler(kind, central_id, window, invalid):  # noqa: ANN001
+        block = central_block(window, central_id)
+        if central_id == "B000001":
+            shared["summary"] = "Признак делимости на три"
+            shared["text"] = block.text.strip()
+        if central_id in ("B000001", "B000002"):
+            # B000002 reports exactly the record already accepted for B000001.
+            return [
+                ModelRecord(
+                    label="факт/закон",
+                    summary=shared["summary"],
+                    text=shared["text"],
+                    block_id=central_id,
+                )
+            ]
+        return [
+            ModelRecord(
+                label="факт/закон",
+                summary=f"Знание номер {central_id}",
+                text=block.text.strip(),
+                block_id=central_id,
+            )
+        ]
+
+    extractor = RecordingExtractor(handler)
+    with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
+        _, summary = run_pipeline(cfg, extractor)
+
+    # A duplicate can never be repaired, so the model is not asked to try.
+    assert extractor.repairs == 0
+    assert [request["kind"] for request in extractor.requests] == [
+        "extract",
+        "extract",
+        "extract",
+    ]
+    assert summary.duplicates == 1
+    assert summary.records_rejected == 1
+    assert summary.records_accepted == 2
+    # Rejected with the duplicate code. E_NOT_GROUNDED may also fire because the
+    # repeated text belongs to the neighbouring block, not to the central one -
+    # that is the new central-block grounding rule working as intended.
+    assert "E_DUPLICATE" in caplog.text
+    assert [record["block_id"] for record in read_journal(cfg)] == [
+        "B000001",
+        "B000003",
+    ]
+
+
+def test_label_error_is_repaired(tmp_path: Path):
+    cfg = make_config(tmp_path)
+
+    def handler(kind, central_id, window, invalid):  # noqa: ANN001
+        block = central_block(window, central_id)
+        if kind == "extract" and central_id == "B000002":
+            return [
+                ModelRecord(
+                    label="неизвестная метка",  # E_LABEL -> repairable
+                    summary="Знание с меткой, которую надо исправить",
+                    text=block.text.strip(),
+                    block_id=central_id,
+                )
+            ]
+        if kind == "repair":
+            return [
+                ModelRecord(
+                    label="факт/закон",
+                    summary="Исправленная метка",
+                    text=block.text.strip(),
+                    block_id=central_id,
+                )
+            ]
+        return [
+            ModelRecord(
+                label="факт/закон",
+                summary=f"Знание номер {central_id}",
+                text=block.text.strip(),
+                block_id=central_id,
+            )
+        ]
+
+    extractor = RecordingExtractor(handler)
+    _, summary = run_pipeline(cfg, extractor)
+
+    assert extractor.repairs == 1
+    assert summary.records_repaired == 1
+    assert summary.records_rejected == 0
+    assert summary.records_accepted == 3
+    assert summary.model_calls == 4  # three extracts + one repair
+    assert [record["id"] for record in read_journal(cfg)] == [
+        "E000001",
+        "E000002",
+        "E000003",
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -749,3 +890,346 @@ def test_journal_never_leaks_into_later_prompts(cfg: Config):
         prompt = str(request["prompt"])
         assert "E0000" not in prompt  # journal ids never reach the model
         assert '"id"' not in prompt
+
+
+# --------------------------------------------------------------------------- #
+# 15. resume safety: failed blocks are never silently skipped
+# --------------------------------------------------------------------------- #
+
+
+def failing_block_handler(kind, central_id, window, invalid):  # noqa: ANN001
+    """Succeed everywhere except B000002, whose extraction always fails."""
+
+    if central_id == "B000002":
+        raise ModelError("extract failed after 3 attempt(s)")
+    block = central_block(window, central_id)
+    return [
+        ModelRecord(
+            label="факт/закон",
+            summary=f"Знание номер {central_id}",
+            text=block.text.strip(),
+            block_id=central_id,
+        )
+    ]
+
+
+def test_failed_block_leaves_the_state_unfinished(tmp_path: Path):
+    cfg = make_config(tmp_path)
+    _, summary = run_pipeline(cfg, RecordingExtractor(failing_block_handler))
+
+    assert summary.errors == 1
+    state = read_state(cfg)
+    assert state["next_index"] == 3
+    assert state["failed_blocks"] == ["B000002"]
+    # next_index == len(blocks) is not enough: the block was never extracted.
+    assert state["finished"] is False
+
+
+def test_resume_retries_failed_blocks_when_nothing_is_pending(tmp_path: Path):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor(failing_block_handler))
+    assert read_state(cfg)["finished"] is False
+
+    resumed = replace(cfg, resume=True)
+    extractor = RecordingExtractor()
+    _, second = run_pipeline(resumed, extractor)
+
+    # Only --resume was given, yet B000002 is retried automatically.
+    assert [request["central_id"] for request in extractor.requests] == ["B000002"]
+    assert second.processed_blocks == 1
+    assert second.errors == 0
+
+    state = read_state(resumed)
+    assert state["failed_blocks"] == []
+    assert state["finished"] is True
+    records = read_journal(resumed)
+    assert [record["id"] for record in records] == ["E000001", "E000002", "E000003"]
+    assert [record["block_id"] for record in records] == [
+        "B000001",
+        "B000003",
+        "B000002",
+    ]
+    assert [record["block_id"] for record in records].count("B000002") == 1
+
+
+def test_resume_with_a_repeated_failure_keeps_the_run_unfinished(
+    tmp_path: Path, caplog
+):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor(failing_block_handler))
+
+    resumed = replace(cfg, resume=True)
+    with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
+        _, second = run_pipeline(resumed, RecordingExtractor(failing_block_handler))
+
+    assert second.errors == 1
+    state = read_state(resumed)
+    assert state["failed_blocks"] == ["B000002"]
+    assert state["finished"] is False
+    assert len(read_journal(resumed)) == 2
+    # The pending block is reported, not silently dropped.
+    assert "never extracted" in caplog.text
+    assert "B000002" in caplog.text
+
+
+# --------------------------------------------------------------------------- #
+# 16. state/journal cross-check
+# --------------------------------------------------------------------------- #
+
+
+def test_resume_refuses_when_the_journal_is_shorter_than_the_state(tmp_path: Path):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor())
+    assert len(read_journal(cfg)) == 3
+
+    journal_path = cfg.journal_file
+    assert journal_path is not None
+    Path(journal_path).unlink()
+
+    pipeline = Pipeline(
+        replace(cfg, resume=True), logging.getLogger(LOGGER_NAME), None, "20261201_120001"
+    )
+    pipeline.extractor = RecordingExtractor()
+    with pytest.raises(SystemExit) as excinfo:
+        pipeline.run()
+
+    message = str(excinfo.value)
+    assert str(journal_path) in message
+    assert "0 record(s)" in message
+    assert "3" in message  # the stored count
+    assert "--force" in message
+    assert "restore" in message.lower()
+
+
+def test_resume_warns_when_the_journal_is_longer_than_the_state(
+    tmp_path: Path, caplog
+):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor())
+
+    state_path = Path(str(cfg.state_file))
+    stored = json.loads(state_path.read_text(encoding="utf-8"))
+    stored["records"] = 1  # simulated crash between append and state save
+    state_path.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
+
+    resumed = replace(cfg, resume=True)
+    with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
+        _, summary = run_pipeline(resumed, RecordingExtractor())
+
+    assert "real count" in caplog.text
+    state = read_state(resumed)
+    assert state["records"] == 3
+    assert state["finished"] is True
+    assert len(read_journal(resumed)) == 3
+    assert summary.errors == 0
+
+
+def test_resume_warns_when_last_block_id_is_missing_from_the_journal(
+    tmp_path: Path, caplog
+):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor())
+
+    state_path = Path(str(cfg.state_file))
+    stored = json.loads(state_path.read_text(encoding="utf-8"))
+    stored["last_block_id"] = "B999999"
+    state_path.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
+
+    resumed = replace(cfg, resume=True)
+    with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
+        run_pipeline(resumed, RecordingExtractor())
+
+    assert "last_block_id=B999999" in caplog.text
+    assert "does not occur" in caplog.text
+
+
+# --------------------------------------------------------------------------- #
+# 17. --retry-failed implies resume
+# --------------------------------------------------------------------------- #
+
+
+def test_retry_failed_without_resume_retries_the_block(tmp_path: Path):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor(failing_block_handler))
+    assert read_state(cfg)["failed_blocks"] == ["B000002"]
+
+    # No --resume on the command line: --retry-failed alone must be usable.
+    retry_cfg = replace(cfg, retry_failed=True)
+    assert retry_cfg.resume is False
+
+    extractor = RecordingExtractor()
+    _, summary = run_pipeline(retry_cfg, extractor)
+
+    assert [request["central_id"] for request in extractor.requests] == ["B000002"]
+    assert summary.errors == 0
+    state = read_state(retry_cfg)
+    assert state["failed_blocks"] == []
+    assert state["finished"] is True
+    assert len(read_journal(retry_cfg)) == 3
+
+
+# --------------------------------------------------------------------------- #
+# 18. canonical blocks_sha256
+# --------------------------------------------------------------------------- #
+
+
+def test_resume_accepts_rebuilt_blocks_with_identical_content(tmp_path: Path):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor())
+
+    blocks_path = Path(str(cfg.blocks_file))
+    before = blocks_path.read_bytes()
+
+    # Rebuild the same blocks with a different (volatile) created_at: the old
+    # byte hash changed, the content digest does not.
+    blocks, meta = build_blocks(cfg.input_paths, cfg)
+    meta = dict(meta, created_at="2000-01-01T00:00:00+00:00")
+    save_blocks(blocks_path, blocks, meta)
+    assert blocks_path.read_bytes() != before
+    assert read_state(cfg)["blocks_sha256"] == blocks_content_digest(cfg)
+
+    resumed = replace(cfg, resume=True)
+    extractor = RecordingExtractor()
+    _, summary = run_pipeline(resumed, extractor)
+
+    assert extractor.calls == 0
+    assert summary.errors == 0
+    assert read_state(resumed)["finished"] is True
+    assert len(read_journal(resumed)) == 3
+
+
+def test_changed_block_text_makes_resume_incompatible(tmp_path: Path):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor())
+
+    blocks_path = Path(str(cfg.blocks_file))
+    payload = json.loads(blocks_path.read_text(encoding="utf-8"))
+    payload["blocks"][1]["text"] += " Дополнительное предложение."
+    blocks_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+    pipeline = Pipeline(
+        replace(cfg, resume=True), logging.getLogger(LOGGER_NAME), None, "20261201_120001"
+    )
+    pipeline.extractor = RecordingExtractor()
+    with pytest.raises(SystemExit) as excinfo:
+        pipeline.run()
+
+    message = str(excinfo.value)
+    assert "blocks_sha256" in message
+    assert "--force" in message
+
+
+# --------------------------------------------------------------------------- #
+# 19. stale blocks.json belongs to other inputs
+# --------------------------------------------------------------------------- #
+
+
+def test_stale_blocks_are_rebuilt_for_different_inputs(tmp_path: Path, caplog):
+    doc_a = write_documents(tmp_path / "input_a", {"algebra_7.md": DOCUMENTS["algebra_7.md"]})
+    doc_b = write_documents(tmp_path / "input_b", {"physics_9.md": DOCUMENTS["physics_9.md"]})
+    base = make_config(tmp_path)
+
+    # Build blocks.json from A without touching the journal (dry run).
+    run_pipeline(replace(base, input_paths=[doc_a], dry_run=True), RecordingExtractor())
+    blocks_path = Path(str(base.blocks_file))
+    assert "algebra_7.md" in blocks_path.read_text(encoding="utf-8")
+
+    cfg_b = replace(base, input_paths=[doc_b])
+    with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
+        _, summary = run_pipeline(cfg_b, RecordingExtractor())
+
+    assert "different inputs" in caplog.text
+    assert "physics_9.md" in blocks_path.read_text(encoding="utf-8")
+    assert summary.blocks_total == 1
+    records = read_journal(cfg_b)
+    assert len(records) == 1
+    assert records[0]["position"]["doc"] == "physics_9.md"
+
+
+def test_stale_blocks_with_resume_exit(tmp_path: Path):
+    doc_a = write_documents(tmp_path / "input_a", {"algebra_7.md": DOCUMENTS["algebra_7.md"]})
+    doc_b = write_documents(tmp_path / "input_b", {"physics_9.md": DOCUMENTS["physics_9.md"]})
+    base = make_config(tmp_path)
+    run_pipeline(replace(base, input_paths=[doc_a], dry_run=True), RecordingExtractor())
+
+    cfg_b = replace(base, input_paths=[doc_b], resume=True)
+    pipeline = Pipeline(cfg_b, logging.getLogger(LOGGER_NAME), None, "20261201_120001")
+    pipeline.extractor = RecordingExtractor()
+    with pytest.raises(SystemExit) as excinfo:
+        pipeline.run()
+
+    message = str(excinfo.value)
+    assert "different inputs" in message
+    assert "--rebuild-blocks" in message
+    assert "--force" in message
+
+
+# --------------------------------------------------------------------------- #
+# 20. the empty streak counts empty replies, not rejected records
+# --------------------------------------------------------------------------- #
+
+
+def test_rejected_reply_resets_the_empty_streak(tmp_path: Path, caplog):
+    cfg = make_config(tmp_path, empty_streak_warn=2)
+
+    def handler(kind, central_id, window, invalid):  # noqa: ANN001
+        if central_id == "B000001":
+            return []
+        block = central_block(window, central_id)
+        # A structurally impossible answer: E_BLOCK_UNKNOWN, not repairable.
+        return [
+            ModelRecord(
+                label="факт/закон",
+                summary=f"Знание номер {central_id}",
+                text=block.text.strip(),
+                block_id="B999999",
+            )
+        ]
+
+    extractor = RecordingExtractor(handler)
+    with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
+        _, summary = run_pipeline(cfg, extractor)
+
+    assert summary.empty_blocks == 1
+    assert summary.records_rejected == 2
+    assert summary.records_accepted == 0
+    # Streak: empty (1) -> rejected resets (0) -> rejected resets (0): no warning.
+    assert "empty block(s) in a row" not in caplog.text
+    assert extractor.repairs == 0  # E_BLOCK_UNKNOWN is not repairable
+
+
+# --------------------------------------------------------------------------- #
+# 21. a prompt that cannot be built fails one block, not the run
+# --------------------------------------------------------------------------- #
+
+
+def test_prompt_value_error_fails_the_block_and_keeps_the_run_alive(tmp_path: Path):
+    cfg = make_config(tmp_path)
+
+    def handler(kind, central_id, window, invalid):  # noqa: ANN001
+        if central_id == "B000002":
+            raise ValueError("empty window: no blocks to send")
+        block = central_block(window, central_id)
+        return [
+            ModelRecord(
+                label="факт/закон",
+                summary=f"Знание номер {central_id}",
+                text=block.text.strip(),
+                block_id=central_id,
+            )
+        ]
+
+    _, summary = run_pipeline(cfg, RecordingExtractor(handler))
+
+    assert summary.errors == 1
+    assert summary.processed_blocks == 3
+    assert summary.records_accepted == 2
+    assert [record["block_id"] for record in read_journal(cfg)] == [
+        "B000001",
+        "B000003",
+    ]
+    state = read_state(cfg)
+    assert state["failed_blocks"] == ["B000002"]
+    assert state["finished"] is False
