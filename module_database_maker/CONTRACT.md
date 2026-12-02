@@ -174,7 +174,7 @@ class Config:
     window: int = 2
 
     num_ctx: int = 16384
-    num_predict: int = 2048
+    num_predict: int = 3072
     temperature: float = 0.0
     seed: int = 42
     think: bool = False

@@ -300,7 +300,7 @@ def test_extract_calls_ollama_with_contract_options(config_factory, make_block):
     assert options["temperature"] == 0.0
     assert options["seed"] == 42
     assert options["num_ctx"] == 16384
-    assert options["num_predict"] == 2048
+    assert options["num_predict"] == 3072
     assert options["top_p"] == 1.0
 
     assert [event for event, _ in events.items][-1] == "model_call"
