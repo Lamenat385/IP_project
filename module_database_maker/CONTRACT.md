@@ -116,7 +116,7 @@ Ollama-модель `qwen3.5:4b`.
  "position": {"doc": "algebra_7.md", "heading_path": ["Глава 1", "§ 2"],
               "char_start": 41000, "char_end": 44300,
               "line_start": 310, "line_end": 355},
- "run_id": "20261201_120000", "prompt_version": "4",
+ "run_id": "20261201_120000", "prompt_version": "6",
  "created_at": "2026-12-01T12:04:11+00:00"}
 ```
 
@@ -318,7 +318,7 @@ class StateStore:
 ### 6.5 `prompts.py`
 
 ```python
-PROMPT_VERSION = "5"          # менять при любой правке формулировок
+PROMPT_VERSION = "6"          # менять при любой правке формулировок
 SYSTEM_PROMPT: str
 def build_user_prompt(window: Sequence[Block], central_id: str) -> str: ...
 def build_repair_prompt(window: Sequence[Block], central_id: str,

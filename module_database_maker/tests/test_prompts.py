@@ -197,7 +197,7 @@ def test_repair_prompt_without_issue_text_still_renders(make_block):
 
 def test_prompt_version_is_a_string_version():
     assert isinstance(PROMPT_VERSION, str)
-    assert PROMPT_VERSION == "5"
+    assert PROMPT_VERSION == "6"
 
 
 def test_system_prompt_covers_the_contract_rules():
@@ -241,6 +241,23 @@ def test_system_prompt_requires_complete_numeric_facts():
     assert "единиц" in fact_bullet
     assert "услови" in fact_bullet
     assert "голое число" in lowered
+
+
+def test_system_prompt_treats_definitions_as_facts():
+    """The 4B model tagged definitions with «называется» as laws (v5 run).
+
+    The prompt must say that introducing a term stays a fact, even when the
+    sentence is phrased as "if …, then it is called …".
+    """
+
+    lowered = SYSTEM_PROMPT.lower()
+    fact_bullet = _label_bullet("факт")
+    law_bullet = _label_bullet("закон")
+    assert "называется" in fact_bullet
+    assert "всегда «факт»" in fact_bullet
+    assert "определение, которое вводит термин, законом не является" in law_bullet
+    assert "если …, то объект называется" in lowered
+    assert "определение, а не закон" in lowered
 
 
 def test_system_prompt_requires_complete_skills():

@@ -110,7 +110,7 @@ python run.py                                # весь data/input (по умо�
  "block_id": "B000042",
  "position": {"doc": "algebra_7.md", "heading_path": ["Глава 1", "§ 2"],
               "char_start": 41000, "char_end": 44300, "line_start": 310, "line_end": 355},
- "run_id": "20261201_120000", "prompt_version": "5",
+ "run_id": "20261201_120000", "prompt_version": "6",
  "created_at": "2026-12-01T12:04:11+00:00"}
 ```
 
