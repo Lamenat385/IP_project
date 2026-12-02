@@ -91,7 +91,6 @@ E_TEXT_REFERENCE = "E_TEXT_REFERENCE"
 E_BLOCK_UNKNOWN = "E_BLOCK_UNKNOWN"
 E_BLOCK_NOT_CENTRAL = "E_BLOCK_NOT_CENTRAL"
 E_DUPLICATE = "E_DUPLICATE"
-E_NUMERIC_NO_VALUE = "E_NUMERIC_NO_VALUE"
 E_NOT_GROUNDED = "E_NOT_GROUNDED"
 #: Safety net only: validation itself must never raise.
 E_INTERNAL = "E_INTERNAL"
@@ -372,15 +371,6 @@ class Validator:
                         Issue(E_DUPLICATE, "такая запись уже есть в журнале")
                     )
 
-        if canonical == "численный факт" and text.strip():
-            if not _NUMBER_RE.search(text):
-                issues.append(
-                    Issue(
-                        E_NUMERIC_NO_VALUE,
-                        "метка «численный факт», но в тексте нет ни одного числа",
-                    )
-                )
-
         if (
             self._cfg_bool("verify_grounding", True)
             and text.strip()
@@ -422,7 +412,6 @@ __all__ = [
     "E_INTERNAL",
     "E_LABEL",
     "E_NOT_GROUNDED",
-    "E_NUMERIC_NO_VALUE",
     "E_SUMMARY_EMPTY",
     "E_SUMMARY_REFERENCE",
     "E_SUMMARY_TOO_LONG",

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from source.journal import Journal
+from source.prompts import SYSTEM_PROMPT
 from source.schema import LABELS, ModelRecord, Position, Record, normalize_label
 from source.validation import (
     E_BLOCK_NOT_CENTRAL,
@@ -14,7 +15,6 @@ from source.validation import (
     E_DUPLICATE,
     E_LABEL,
     E_NOT_GROUNDED,
-    E_NUMERIC_NO_VALUE,
     E_SUMMARY_EMPTY,
     E_SUMMARY_REFERENCE,
     E_SUMMARY_TOO_LONG,
@@ -114,7 +114,6 @@ def test_e_label(strict_config, window, label):
         ("ФАКТ!", "факт"),
         ("  ЗАКОН ", "закон"),
         ("Закон.", "закон"),
-        ("  Численный   Факт ", "численный факт"),
         ("УМЕНИЕ", "умение"),
     ],
 )
@@ -130,8 +129,8 @@ def test_label_normalization_accepts_typographic_noise(
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("численный факт", "численный факт"),
-        ("  Численный   Факт ", "численный факт"),
+        ("численный факт", None),
+        ("  Численный   Факт ", None),
         ("УМЕНИЕ", "умение"),
         ("умение.", "умение"),
         ("  умение . ", "умение"),
@@ -148,11 +147,18 @@ def test_normalize_label_cases(raw, expected):
     assert normalize_label(raw) == expected
 
 
-def test_normalize_label_keeps_only_the_four_canonical_labels():
-    assert LABELS == ("численный факт", "факт", "закон", "умение")
+def test_normalize_label_keeps_only_the_three_canonical_labels():
+    assert LABELS == ("факт", "закон", "умение")
     for label in LABELS:
         assert normalize_label(label.upper()) == label
-    assert len(LABELS) == 4
+    assert normalize_label("численный факт") is None
+    assert normalize_label("факт/закон") is None
+    assert len(LABELS) == 3
+
+
+def test_prompt_has_no_numeric_label_but_keeps_the_fact_law_tie_break():
+    assert "«численный факт»" not in SYSTEM_PROMPT
+    assert "сомневаешься между «факт» и «закон» — выбирай «факт»" in SYSTEM_PROMPT
 
 
 # --------------------------------------------------------------------------- #
@@ -322,27 +328,6 @@ def test_no_duplicate_when_text_differs(tmp_path: Path, strict_config, window):
 # --------------------------------------------------------------------------- #
 # Numbers and grounding
 # --------------------------------------------------------------------------- #
-
-
-def test_e_numeric_no_value(strict_config, window):
-    record = _record(
-        label="численный факт",
-        summary="Зависимость плотности от условий",
-        text="Плотность вещества зависит от его температуры и давления окружающей среды.",
-    )
-    result = Validator(strict_config, None).validate(record, window, CENTRAL_ID)
-    assert not result.ok
-    assert _codes(result) == [E_NUMERIC_NO_VALUE]
-
-
-def test_numeric_fact_with_digits_is_accepted(strict_config, window):
-    record = _record(
-        label="численный факт",
-        summary="Плотность воды",
-        text=WINDOW_TEXTS[2],
-    )
-    result = Validator(strict_config, None).validate(record, window, CENTRAL_ID)
-    assert result.ok, result.error_text()
 
 
 def test_e_not_grounded_low_similarity(config_factory, window):
@@ -556,7 +541,7 @@ def test_grouped_number_in_record_is_grounded(config_factory, make_block):
     window = [make_block("B000301", central, order=301)]
     validator = Validator(config_factory(verify_grounding=True, grounding_min=0.0), None)
     record = _record(
-        label="численный факт",
+        label="факт",
         summary="Плотность воды",
         text="Плотность воды при 4 °C равна 1 000 кг/м³.",
         block_id="B000301",
@@ -570,7 +555,7 @@ def test_grouped_number_in_block_is_grounded(config_factory, make_block):
     window = [make_block("B000302", central, order=302)]
     validator = Validator(config_factory(verify_grounding=True, grounding_min=0.0), None)
     record = _record(
-        label="численный факт",
+        label="факт",
         summary="Масса образца",
         text="Масса образца равна 10000 кг при нормальных условиях.",
         block_id="B000302",

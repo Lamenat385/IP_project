@@ -197,7 +197,7 @@ def test_repair_prompt_without_issue_text_still_renders(make_block):
 
 def test_prompt_version_is_a_string_version():
     assert isinstance(PROMPT_VERSION, str)
-    assert PROMPT_VERSION == "4"
+    assert PROMPT_VERSION == "5"
 
 
 def test_system_prompt_covers_the_contract_rules():
@@ -216,7 +216,10 @@ def test_system_prompt_covers_the_contract_rules():
 
 def test_system_prompt_requires_complete_numeric_facts():
     lowered = SYSTEM_PROMPT.lower()
-    assert "численный факт" in lowered
+    # Numeric knowledge is a fact now: there is no separate numeric label.
+    assert "численный факт" not in lowered
+    assert "«факт»" in lowered
+    assert "числ" in lowered
     # The value alone is not enough: object, unit and conditions are required.
     assert "единиц" in lowered
     assert "услови" in lowered
@@ -250,7 +253,7 @@ def test_system_prompt_separates_fact_and_law():
     assert "«факт/закон»" not in lowered
     assert "определение, утверждение, свойство" in lowered
     assert "правило, закономерность" in lowered
-    assert "четырёх строк" in lowered
+    assert "трёх строк" in lowered
 
 
 def test_system_prompt_defaults_to_fact_when_in_doubt():

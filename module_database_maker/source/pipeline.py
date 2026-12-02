@@ -40,7 +40,6 @@ from .validation import (
     E_DUPLICATE,
     E_LABEL,
     E_NOT_GROUNDED,
-    E_NUMERIC_NO_VALUE,
     E_SUMMARY_EMPTY,
     E_SUMMARY_REFERENCE,
     E_SUMMARY_TOO_LONG,
@@ -79,7 +78,6 @@ REPAIRABLE_CODES: frozenset[str] = frozenset(
         E_TEXT_EMPTY,
         E_TEXT_SHORT,
         E_TEXT_REFERENCE,
-        E_NUMERIC_NO_VALUE,
         E_NOT_GROUNDED,
     }
 )

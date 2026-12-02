@@ -86,14 +86,14 @@ BLOCKS: list[dict] = [
 RECORDS: list[tuple[str, str, str, str, str]] = [
     (
         "E000001",
-        "численный факт",
+        "факт",
         "Плотность воды при 4 градусах",
         "Плотность воды при 4 градусах Цельсия равна 1000 кг/м3.",
         "B000004",
     ),
     (
         "E000002",
-        "численный факт",
+        "факт",
         "Сумма углов треугольника",
         "Сумма углов треугольника равна 180 градусам.",
         "B000003",
@@ -203,7 +203,7 @@ def test_stats_prints_label_counts_and_lengths(tmp_path: Path, capsys):
     assert code == 0
     assert f"journal: {journal} (5 record(s))" in out
     assert "records: 5" in out
-    assert "численный факт: 2" in out
+    assert "факт: 2" in out
     assert "закон: 2" in out
     assert "умение: 1" in out
     assert "text length: min=" in out
@@ -228,7 +228,7 @@ def test_per_label_sampling_is_stable_and_writes_nothing(tmp_path: Path, capsys)
     second = capsys.readouterr().out
 
     assert first == second
-    assert "=== численный факт: 2 record(s), showing 2 ===" in first
+    assert "=== факт: 2 record(s), showing 2 ===" in first
     assert "=== закон: 2 record(s), showing 2 ===" in first
     assert "=== умение: 1 record(s), showing 1 ===" in first
     assert "[E000001]" in first
@@ -251,7 +251,7 @@ def test_per_label_limit_caps_the_sample(tmp_path: Path, capsys):
 
     out = capsys.readouterr().out
     assert code == 0
-    assert "=== численный факт: 2 record(s), showing 1 ===" in out
+    assert "=== факт: 2 record(s), showing 1 ===" in out
     assert "=== умение: 1 record(s), showing 1 ===" in out
     assert snapshot(tmp_path) == before
 

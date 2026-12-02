@@ -12,11 +12,11 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-#: The only four labels allowed.  TASK item 6 names three, but the customer
-#: split the combined ``факт/закон`` into two separate labels (2026-12-02):
-#: ``факт`` = definitions/statements/properties, ``закон`` = rules/laws/
-#: regularities/causal links/formulas.
-LABELS: tuple[str, ...] = ("численный факт", "факт", "закон", "умение")
+#: The only three labels allowed.  The customer merged the former
+#: ``численный факт`` into ``факт`` (2026-12-02): any knowledge, including a
+#: numeric value with its unit and conditions, is ``факт``.  ``закон`` =
+#: rules/laws/regularities/causal links/formulas, ``умение`` = a skill.
+LABELS: tuple[str, ...] = ("факт", "закон", "умение")
 LABEL_SET: frozenset[str] = frozenset(LABELS)
 
 _WS_RE = re.compile(r"\s+", re.UNICODE)
@@ -28,7 +28,8 @@ def normalize_label(value: str) -> str | None:
 
     Only typographic noise is removed (case, ``ё``, whitespace).  Synonyms are
     intentionally NOT accepted: TASK item 36 requires the label to match one of
-    the four strings exactly.
+    the three strings exactly.  Legacy values ``численный факт`` and
+    ``факт/закон`` are not canonical and normalize to ``None``.
     """
     if not isinstance(value, str):
         return None
