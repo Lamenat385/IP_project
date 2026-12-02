@@ -59,7 +59,7 @@ def strict_config(config_factory):
 
 def _record(**overrides: object) -> ModelRecord:
     values: dict[str, object] = {
-        "label": "факт/закон",
+        "label": "факт",
         "summary": VALID_SUMMARY,
         "text": VALID_TEXT,
         "block_id": CENTRAL_ID,
@@ -96,7 +96,9 @@ def test_valid_record_passes_with_grounding_enabled(config_factory, window):
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("label", ["теорема", "закон", "", "факт", "числовой факт"])
+@pytest.mark.parametrize(
+    "label", ["теорема", "факты", "", "факт/закон", "факт / закон", "числовой факт"]
+)
 def test_e_label(strict_config, window, label):
     result = Validator(strict_config, None).validate(_record(label=label), window, CENTRAL_ID)
     assert not result.ok
@@ -105,14 +107,24 @@ def test_e_label(strict_config, window, label):
 
 
 @pytest.mark.parametrize(
-    "label",
-    ["ФАКТ/ЗАКОН", "факт / закон", "  Факт / Закон.  ", "ФАКТ/ЗАКОН!"],
+    ("label", "expected"),
+    [
+        ("ФАКТ", "факт"),
+        ("  Факт.  ", "факт"),
+        ("ФАКТ!", "факт"),
+        ("  ЗАКОН ", "закон"),
+        ("Закон.", "закон"),
+        ("  Численный   Факт ", "численный факт"),
+        ("УМЕНИЕ", "умение"),
+    ],
 )
-def test_label_normalization_accepts_typographic_noise(strict_config, window, label):
-    assert normalize_label(label) == "факт/закон"
+def test_label_normalization_accepts_typographic_noise(
+    strict_config, window, label, expected
+):
+    assert normalize_label(label) == expected
     result = Validator(strict_config, None).validate(_record(label=label), window, CENTRAL_ID)
     assert result.ok, result.error_text()
-    assert normalize_record_label(_record(label=label)) == "факт/закон"
+    assert normalize_record_label(_record(label=label)) == expected
 
 
 @pytest.mark.parametrize(
@@ -123,8 +135,10 @@ def test_label_normalization_accepts_typographic_noise(strict_config, window, la
         ("УМЕНИЕ", "умение"),
         ("умение.", "умение"),
         ("  умение . ", "умение"),
-        ("закон", None),
-        ("факт", None),
+        ("закон", "закон"),
+        ("факт", "факт"),
+        ("факт/закон", None),
+        ("факт / закон", None),
         ("численный-факт", None),
         ("", None),
         ("   ", None),
@@ -134,9 +148,11 @@ def test_normalize_label_cases(raw, expected):
     assert normalize_label(raw) == expected
 
 
-def test_normalize_label_keeps_only_the_three_canonical_labels():
+def test_normalize_label_keeps_only_the_four_canonical_labels():
+    assert LABELS == ("численный факт", "факт", "закон", "умение")
     for label in LABELS:
         assert normalize_label(label.upper()) == label
+    assert len(LABELS) == 4
 
 
 # --------------------------------------------------------------------------- #
@@ -252,7 +268,7 @@ def test_e_block_not_central(strict_config, window):
 def _journal_record(**overrides: object) -> Record:
     values: dict[str, object] = {
         "id": "E000001",
-        "label": "факт/закон",
+        "label": "факт",
         "summary": VALID_SUMMARY,
         "text": VALID_TEXT,
         "block_id": CENTRAL_ID,
@@ -332,7 +348,7 @@ def test_numeric_fact_with_digits_is_accepted(strict_config, window):
 def test_e_not_grounded_low_similarity(config_factory, window):
     validator = Validator(config_factory(verify_grounding=True, grounding_min=0.3), None)
     record = _record(
-        label="факт/закон",
+        label="факт",
         summary="Космический полёт",
         text="Космический корабль медленно летит к далёкой звезде сквозь холодную пустоту и тишину.",
     )
@@ -354,7 +370,7 @@ def test_e_not_grounded_missing_number_is_reported(config_factory, window):
 def test_verify_grounding_false_skips_the_check(config_factory, window):
     validator = Validator(config_factory(verify_grounding=False), None)
     record = _record(
-        label="факт/закон",
+        label="факт",
         summary="Космический полёт",
         text="Космический корабль медленно летит к далёкой звезде сквозь холодную пустоту и тишину.",
     )

@@ -65,7 +65,7 @@ class CliExtractor:
             self._on_extract(self)
         text = self._central_text(window, central_id)
         record = ModelRecord(
-            label="факт/закон",
+            label="факт",
             summary=f"Знание номер {central_id}",
             text=text,
             block_id=central_id,

@@ -145,7 +145,7 @@ class RecordingExtractor:
         self._seen += 1
         return [
             ModelRecord(
-                label="факт/закон",
+                label="факт",
                 summary=f"Знание номер {self._seen}",
                 text=block.text.strip(),
                 block_id=central_id,
@@ -262,7 +262,7 @@ def test_happy_path_writes_journal_snapshot_and_state(cfg: Config):
     assert summary.empty_blocks == 0
     assert summary.errors == 0
     assert summary.model_calls == 3
-    assert summary.labels == {"факт/закон": 3}
+    assert summary.labels == {"факт": 3}
     assert summary.finished  # ISO timestamp, not empty
 
     records = read_journal(cfg)
@@ -272,7 +272,7 @@ def test_happy_path_writes_journal_snapshot_and_state(cfg: Config):
         "B000002",
         "B000003",
     ]
-    assert all(record["label"] == "факт/закон" for record in records)
+    assert all(record["label"] == "факт" for record in records)
     assert all(record["run_id"] == "20261201_120000" for record in records)
     assert all(record["prompt_version"] == PROMPT_VERSION for record in records)
     assert all(record["position"]["doc"] for record in records)
@@ -322,7 +322,7 @@ def test_duplicate_across_blocks_is_rejected(tmp_path: Path, caplog):
             # B000001, but reports it for another central block.
             return [
                 ModelRecord(
-                    label="факт/закон",
+                    label="факт",
                     summary=shared["summary"],
                     text=shared["text"],
                     block_id=central_id,
@@ -330,7 +330,7 @@ def test_duplicate_across_blocks_is_rejected(tmp_path: Path, caplog):
             ]
         return [
             ModelRecord(
-                label="факт/закон",
+                label="факт",
                 summary=f"Знание номер {central_id}",
                 text=block.text.strip(),
                 block_id=central_id,
@@ -370,7 +370,7 @@ def test_repair_turns_invalid_reply_into_accepted_record(tmp_path: Path):
             broken_text["text"] = block.text.strip()
             return [
                 ModelRecord(
-                    label="факт/закон",
+                    label="факт",
                     summary="",  # E_SUMMARY_EMPTY
                     text=block.text.strip(),
                     block_id=central_id,
@@ -379,7 +379,7 @@ def test_repair_turns_invalid_reply_into_accepted_record(tmp_path: Path):
         if kind == "repair":
             return [
                 ModelRecord(
-                    label="факт/закон",
+                    label="факт",
                     summary="Исправленное знание",
                     text=block.text.strip(),
                     block_id=central_id,
@@ -387,7 +387,7 @@ def test_repair_turns_invalid_reply_into_accepted_record(tmp_path: Path):
             ]
         return [
             ModelRecord(
-                label="факт/закон",
+                label="факт",
                 summary=f"Знание номер {central_id}",
                 text=block.text.strip(),
                 block_id=central_id,
@@ -425,7 +425,7 @@ def test_repair_exhaustion_rejects_the_record(tmp_path: Path):
             # Both the first answer and the repair keep the empty summary.
             return [
                 ModelRecord(
-                    label="факт/закон",
+                    label="факт",
                     summary="",
                     text=block.text.strip(),
                     block_id=central_id,
@@ -433,7 +433,7 @@ def test_repair_exhaustion_rejects_the_record(tmp_path: Path):
             ]
         return [
             ModelRecord(
-                label="факт/закон",
+                label="факт",
                 summary=f"Знание номер {central_id}",
                 text=block.text.strip(),
                 block_id=central_id,
@@ -477,7 +477,7 @@ def test_duplicate_record_is_rejected_without_a_repair_call(tmp_path: Path, capl
             # B000002 reports exactly the record already accepted for B000001.
             return [
                 ModelRecord(
-                    label="факт/закон",
+                    label="факт",
                     summary=shared["summary"],
                     text=shared["text"],
                     block_id=central_id,
@@ -485,7 +485,7 @@ def test_duplicate_record_is_rejected_without_a_repair_call(tmp_path: Path, capl
             ]
         return [
             ModelRecord(
-                label="факт/закон",
+                label="факт",
                 summary=f"Знание номер {central_id}",
                 text=block.text.strip(),
                 block_id=central_id,
@@ -533,7 +533,7 @@ def test_label_error_is_repaired(tmp_path: Path):
         if kind == "repair":
             return [
                 ModelRecord(
-                    label="факт/закон",
+                    label="факт",
                     summary="Исправленная метка",
                     text=block.text.strip(),
                     block_id=central_id,
@@ -541,7 +541,7 @@ def test_label_error_is_repaired(tmp_path: Path):
             ]
         return [
             ModelRecord(
-                label="факт/закон",
+                label="факт",
                 summary=f"Знание номер {central_id}",
                 text=block.text.strip(),
                 block_id=central_id,
@@ -612,7 +612,7 @@ def test_failed_block_is_recorded_and_the_run_continues(tmp_path: Path):
         block = central_block(window, central_id)
         return [
             ModelRecord(
-                label="факт/закон",
+                label="факт",
                 summary=f"Знание номер {central_id}",
                 text=block.text.strip(),
                 block_id=central_id,
@@ -769,7 +769,7 @@ def test_retry_failed_reprocesses_only_failed_blocks(tmp_path: Path):
         block = central_block(window, central_id)
         return [
             ModelRecord(
-                label="факт/закон",
+                label="факт",
                 summary=f"Знание номер {central_id}",
                 text=block.text.strip(),
                 block_id=central_id,
@@ -908,7 +908,7 @@ def failing_block_handler(kind, central_id, window, invalid):  # noqa: ANN001
     block = central_block(window, central_id)
     return [
         ModelRecord(
-            label="факт/закон",
+            label="факт",
             summary=f"Знание номер {central_id}",
             text=block.text.strip(),
             block_id=central_id,
@@ -1234,7 +1234,7 @@ def test_rejected_reply_resets_the_empty_streak(tmp_path: Path, caplog):
         # A structurally impossible answer: E_BLOCK_UNKNOWN, not repairable.
         return [
             ModelRecord(
-                label="факт/закон",
+                label="факт",
                 summary=f"Знание номер {central_id}",
                 text=block.text.strip(),
                 block_id="B999999",
@@ -1267,7 +1267,7 @@ def test_prompt_value_error_fails_the_block_and_keeps_the_run_alive(tmp_path: Pa
         block = central_block(window, central_id)
         return [
             ModelRecord(
-                label="факт/закон",
+                label="факт",
                 summary=f"Знание номер {central_id}",
                 text=block.text.strip(),
                 block_id=central_id,

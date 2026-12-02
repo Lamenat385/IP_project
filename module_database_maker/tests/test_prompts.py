@@ -197,7 +197,7 @@ def test_repair_prompt_without_issue_text_still_renders(make_block):
 
 def test_prompt_version_is_a_string_version():
     assert isinstance(PROMPT_VERSION, str)
-    assert PROMPT_VERSION == "3"
+    assert PROMPT_VERSION == "4"
 
 
 def test_system_prompt_covers_the_contract_rules():
@@ -239,6 +239,18 @@ def test_system_prompt_keeps_conditions_and_exceptions_for_rules():
     assert "закон" in lowered
     assert "условие и следствие" in lowered
     assert "исключен" in lowered or "ограничен" in lowered
+
+
+def test_system_prompt_separates_fact_and_law():
+    lowered = SYSTEM_PROMPT.lower()
+    # The customer split the old combined label into two: definitions and
+    # properties are facts, rules/regularities/formulas are laws.
+    assert "«факт»" in lowered
+    assert "«закон»" in lowered
+    assert "«факт/закон»" not in lowered
+    assert "определение, утверждение, свойство" in lowered
+    assert "правило, закономерность" in lowered
+    assert "четырёх строк" in lowered
 
 
 def test_records_schema_matches_labels_and_contract():

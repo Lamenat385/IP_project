@@ -12,26 +12,27 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-#: The only three labels allowed by the task (TASK items 6, 20, 36).
-LABELS: tuple[str, ...] = ("численный факт", "факт/закон", "умение")
+#: The only four labels allowed.  TASK item 6 names three, but the customer
+#: split the combined ``факт/закон`` into two separate labels (2026-12-02):
+#: ``факт`` = definitions/statements/properties, ``закон`` = rules/laws/
+#: regularities/causal links/formulas.
+LABELS: tuple[str, ...] = ("численный факт", "факт", "закон", "умение")
 LABEL_SET: frozenset[str] = frozenset(LABELS)
 
 _WS_RE = re.compile(r"\s+", re.UNICODE)
 _PUNCT_RE = re.compile(r"[^\w\s]+", re.UNICODE)
-_SLASH_RE = re.compile(r"\s*/\s*")
 
 
 def normalize_label(value: str) -> str | None:
     """Return the canonical label or ``None`` when the value is not allowed.
 
-    Only typographic noise is removed (case, ``ё``, whitespace, spaces around
-    ``/``).  Synonyms are intentionally NOT accepted: TASK item 36 requires the
-    label to match one of the three strings exactly.
+    Only typographic noise is removed (case, ``ё``, whitespace).  Synonyms are
+    intentionally NOT accepted: TASK item 36 requires the label to match one of
+    the four strings exactly.
     """
     if not isinstance(value, str):
         return None
     cleaned = value.strip().lower().replace("ё", "е")
-    cleaned = _SLASH_RE.sub("/", cleaned)
     cleaned = _WS_RE.sub(" ", cleaned)
     cleaned = cleaned.strip(" .,:;!?\"'«»")
     return cleaned if cleaned in LABEL_SET else None

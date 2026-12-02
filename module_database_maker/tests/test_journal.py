@@ -22,7 +22,7 @@ def _record(
 ) -> Record:
     return Record(
         id=record_id,
-        label="факт/закон",
+        label="факт",
         summary=summary,
         text=text,
         block_id=block_id,
@@ -73,7 +73,7 @@ def test_append_writes_one_json_line_per_record(tmp_path: Path):
     assert len(lines) == 2
     first = json.loads(lines[0])
     assert first["id"] == "E000001"
-    assert first["label"] == "факт/закон"
+    assert first["label"] == "факт"
     assert first["block_id"] == "B000001"
     assert first["position"]["doc"] == "algebra_7.md"
     assert first["position"]["heading_path"] == ["Глава 1", "§ 2"]
@@ -117,7 +117,7 @@ def test_load_skips_blank_and_malformed_lines(tmp_path: Path, caplog):
         "\n"
         "это не json\n"
         + good_two + "\n"
-        '{"id": "E000003", "label": "факт/закон", "summary": "обрыв',
+        '{"id": "E000003", "label": "факт", "summary": "обрыв',
         encoding="utf-8",
     )
 
@@ -140,7 +140,7 @@ def test_truncated_trailing_line_is_tolerated_and_append_recovers(tmp_path: Path
     journal.close()
 
     with path.open("a", encoding="utf-8", newline="\n") as handle:
-        handle.write('{"id": "E000099", "label": "факт/закон"')  # no trailing newline
+        handle.write('{"id": "E000099", "label": "факт"')  # no trailing newline
 
     reloaded = Journal(path)
     reloaded.load()
@@ -191,7 +191,7 @@ def test_next_id_skips_the_id_of_a_skipped_tail(tmp_path: Path):
     journal.close()
 
     with path.open("a", encoding="utf-8", newline="\n") as handle:
-        handle.write('{"id": "E000007", "label": "факт/закон"')
+        handle.write('{"id": "E000007", "label": "факт"')
 
     reloaded = Journal(path)
     reloaded.load()
@@ -284,7 +284,7 @@ def test_snapshot_json_writes_array_and_returns_count(tmp_path: Path):
 
     assert count == 2
     raw = target.read_text(encoding="utf-8")
-    assert "факт/закон" in raw  # ensure_ascii=False
+    assert "факт" in raw  # ensure_ascii=False
     payload = json.loads(raw)
     assert isinstance(payload, list)
     assert [entry["id"] for entry in payload] == ["E000001", "E000002"]

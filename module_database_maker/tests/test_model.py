@@ -27,7 +27,7 @@ THINK_CLOSE = "</" + "think>"
 
 def _record_dict(**overrides: object) -> dict:
     payload = {
-        "label": "факт/закон",
+        "label": "факт",
         "summary": "Признак делимости на три",
         "text": "Число делится на 3 тогда и только тогда, когда сумма его цифр делится на 3.",
         "block_id": "B000042",
@@ -48,7 +48,7 @@ def _payload(*records: dict) -> str:
 def test_parse_clean_json_object():
     records = parse_response(_payload(_record_dict()))
     assert len(records) == 1
-    assert records[0].label == "факт/закон"
+    assert records[0].label == "факт"
     assert records[0].block_id == "B000042"
 
 
@@ -153,10 +153,10 @@ _GARBAGE = [
     '{"records": "много"}',
     '{"records": {}}',
     '{"records": [1]}',
-    '{"records": [{"label": "факт/закон", "summary": "s", "text": "t"}]}',
+    '{"records": [{"label": "факт", "summary": "s", "text": "t"}]}',
     '{"records": [{"label": "", "summary": "s", "text": "t", "block_id": "B1"}]}',
-    '{"records": [{"label": "факт/закон", "summary": 5, "text": "t", "block_id": "B1"}]}',
-    '{"records": [{"label": "факт/закон", "summary": "  ", "text": "t", "block_id": "B1"}]}',
+    '{"records": [{"label": "факт", "summary": 5, "text": "t", "block_id": "B1"}]}',
+    '{"records": [{"label": "факт", "summary": "  ", "text": "t", "block_id": "B1"}]}',
     THINK_OPEN + "только рассуждение" + THINK_CLOSE,
 ]
 
@@ -362,6 +362,6 @@ def test_repair_requires_at_least_one_record(config_factory, make_block):
         extractor.repair(
             window,
             "B000042",
-            model_module.ModelRecord(label="факт/закон", summary="s", text="t", block_id="B000042"),
+            model_module.ModelRecord(label="факт", summary="s", text="t", block_id="B000042"),
             ["E_TEXT_SHORT: коротко"],
         )
