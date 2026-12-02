@@ -29,3 +29,8 @@ module_database_maker/data/
 !docs/**/*.pdf
 *.log
 *.jsonl
+
+# Agents
+.agents
+skills-lock.json
+TASK
