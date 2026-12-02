@@ -253,6 +253,19 @@ def test_system_prompt_separates_fact_and_law():
     assert "четырёх строк" in lowered
 
 
+def test_system_prompt_defaults_to_fact_when_in_doubt():
+    """A 4B model over-assigns ``закон`` to any weighty-sounding sentence.
+
+    The documented tie-break is therefore "condition + consequence in the
+    record, otherwise ``факт``", plus an explicit default to ``факт``.
+    """
+
+    lowered = SYSTEM_PROMPT.lower()
+    assert "проверка метки" in lowered
+    assert "условие и следствие" in lowered
+    assert "сомневаешься между «факт» и «закон» — выбирай «факт»" in lowered
+
+
 def test_records_schema_matches_labels_and_contract():
     assert json.dumps(RECORDS_SCHEMA)  # plain JSON-serializable structure
 
