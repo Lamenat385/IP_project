@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from source.journal import Journal
-from source.prompts import SYSTEM_PROMPT
 from source.schema import LABELS, ModelRecord, Position, Record, normalize_label
 from source.validation import (
     E_BLOCK_NOT_CENTRAL,
@@ -97,7 +96,18 @@ def test_valid_record_passes_with_grounding_enabled(config_factory, window):
 
 
 @pytest.mark.parametrize(
-    "label", ["теорема", "факты", "", "факт/закон", "факт / закон", "числовой факт"]
+    "label",
+    [
+        "теорема",
+        "факты",
+        "",
+        "факт/закон",
+        "факт / закон",
+        "числовой факт",
+        # Retired TASK label merged into `факт` (CONTRACT §1, 2026-12-02).
+        "численный факт",
+        "  Численный   Факт ",
+    ],
 )
 def test_e_label(strict_config, window, label):
     result = Validator(strict_config, None).validate(_record(label=label), window, CENTRAL_ID)
@@ -154,11 +164,6 @@ def test_normalize_label_keeps_only_the_three_canonical_labels():
     assert normalize_label("численный факт") is None
     assert normalize_label("факт/закон") is None
     assert len(LABELS) == 3
-
-
-def test_prompt_has_no_numeric_label_but_keeps_the_fact_law_tie_break():
-    assert "«численный факт»" not in SYSTEM_PROMPT
-    assert "сомневаешься между «факт» и «закон» — выбирай «факт»" in SYSTEM_PROMPT
 
 
 # --------------------------------------------------------------------------- #

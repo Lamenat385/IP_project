@@ -214,16 +214,32 @@ def test_system_prompt_covers_the_contract_rules():
     assert "предыдущие ответы" in lowered  # mentioned as forbidden, not included
 
 
+def _label_bullet(label: str) -> str:
+    """Return the lowercased SYSTEM_PROMPT line that defines ``label``."""
+    prefix = f"- «{label}»"
+    for line in SYSTEM_PROMPT.splitlines():
+        if line.startswith(prefix):
+            return line.lower()
+    raise AssertionError(f"the «{label}» bullet is missing from SYSTEM_PROMPT")
+
+
 def test_system_prompt_requires_complete_numeric_facts():
     lowered = SYSTEM_PROMPT.lower()
-    # Numeric knowledge is a fact now: there is no separate numeric label.
+    # Numeric knowledge is a fact now: both retired labels are gone, quoted or not.
     assert "численный факт" not in lowered
+    assert "«численный факт»" not in lowered
+    assert "факт/закон" not in lowered
+    assert "«факт/закон»" not in lowered
     assert "«факт»" in lowered
-    assert "числ" in lowered
-    # The value alone is not enough: object, unit and conditions are required.
-    assert "единиц" in lowered
-    assert "услови" in lowered
-    assert "объект" in lowered
+
+    # The `факт` bullet itself must require value + object/quantity + unit +
+    # conditions for a number, not just mention "числ" somewhere.
+    fact_bullet = _label_bullet("факт")
+    assert "числ" in fact_bullet
+    assert "значение" in fact_bullet
+    assert "объект или величину" in fact_bullet
+    assert "единиц" in fact_bullet
+    assert "услови" in fact_bullet
     assert "голое число" in lowered
 
 
@@ -246,8 +262,9 @@ def test_system_prompt_keeps_conditions_and_exceptions_for_rules():
 
 def test_system_prompt_separates_fact_and_law():
     lowered = SYSTEM_PROMPT.lower()
-    # The customer split the old combined label into two: definitions and
-    # properties are facts, rules/regularities/formulas are laws.
+    # The combined TASK label was split into `факт` + `закон` (in v4) and the
+    # retired `численный факт` label was merged into `факт` (v5, CONTRACT §1).
+    # So: definitions/properties are facts, rules/regularities/formulas laws.
     assert "«факт»" in lowered
     assert "«закон»" in lowered
     assert "«факт/закон»" not in lowered

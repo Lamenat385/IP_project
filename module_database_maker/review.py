@@ -28,7 +28,8 @@ from source.schema import LABELS, Block, Record
 DEFAULT_JOURNAL = BASE_DIR / "data" / "journal.jsonl"
 DEFAULT_BLOCKS = BASE_DIR / "data" / "blocks.json"
 
-#: Bucket for a label that is not one of ``LABELS`` (defensive; should be empty).
+#: Bucket shared by ``--stats`` and sampling for any label outside ``LABELS``
+#: (a legacy journal, a hand-edited file; defensive, should be empty).
 OTHER_LABEL = "прочее"
 
 
@@ -155,16 +156,21 @@ def sample_records(
     per_label: int,
     seed: int,
 ) -> None:
-    """Print ``per_label`` random records for each label (journal order)."""
+    """Print ``per_label`` random records for each label (journal order).
+
+    Any label outside ``LABELS`` — a legacy ``численный факт`` record, a
+    hand-edited journal — is folded into the same :data:`OTHER_LABEL` bucket
+    that ``--stats`` reports, so an outdated journal cannot look valid.
+    """
     groups: dict[str, list[tuple[int, Record]]] = {label: [] for label in LABELS}
+    groups[OTHER_LABEL] = []
     for index, record in enumerate(records):
-        groups.setdefault(record.label or OTHER_LABEL, []).append((index, record))
+        label = record.label if record.label in LABELS else OTHER_LABEL
+        groups[label].append((index, record))
 
     rng = random.Random(seed)
     printed_any = False
-    for label in list(LABELS) + [
-        key for key in groups if key not in LABELS
-    ]:
+    for label in list(LABELS) + [OTHER_LABEL]:
         group = groups.get(label) or []
         if not group:
             continue

@@ -151,7 +151,11 @@ def write_blocks(path: Path) -> Path:
     return path
 
 
-def write_journal(path: Path) -> Path:
+def write_journal(
+    path: Path,
+    records: list[tuple[str, str, str, str, str]] | None = None,
+) -> Path:
+    """Write ``(id, label, summary, text, block_id)`` lines; defaults to RECORDS."""
     positions = {
         block["id"]: {
             "doc": block["doc"],
@@ -164,7 +168,7 @@ def write_journal(path: Path) -> Path:
         for block in BLOCKS
     }
     lines = []
-    for record_id, label, summary, text, block_id in RECORDS:
+    for record_id, label, summary, text, block_id in records or RECORDS:
         payload = {
             "id": record_id,
             "label": label,
@@ -254,6 +258,38 @@ def test_per_label_limit_caps_the_sample(tmp_path: Path, capsys):
     assert "=== факт: 2 record(s), showing 1 ===" in out
     assert "=== умение: 1 record(s), showing 1 ===" in out
     assert snapshot(tmp_path) == before
+
+
+def test_legacy_label_is_folded_into_the_other_bucket(tmp_path: Path, capsys):
+    """A pre-v5 journal must not look valid: sampling folds into `прочее`.
+
+    ``--stats`` already folded every unknown label into ``прочее``; sampling now
+    uses the same bucket instead of printing a section per unknown label.
+    """
+    legacy = [
+        ("E000001", "численный факт", "Плотность воды при 4 градусах",
+         "Плотность воды при 4 градусах Цельсия равна 1000 кг/м3.", "B000004"),
+    ]
+    journal = write_journal(tmp_path / "journal.jsonl", legacy)
+    blocks = write_blocks(tmp_path / "blocks.json")
+
+    code = review.main(["--journal", str(journal), "--blocks", str(blocks), "--stats"])
+    stats = capsys.readouterr().out
+    assert code == 0
+    assert "прочее: 1" in stats
+    assert "численный факт" not in stats
+
+    code = review.main(
+        ["--journal", str(journal), "--blocks", str(blocks), "--per-label", "5",
+         "--seed", "42"]
+    )
+    sample = capsys.readouterr().out
+    assert code == 0
+    assert "=== прочее: 1 record(s), showing 1 ===" in sample
+    assert "=== численный факт" not in sample
+    # The record itself still shows its stored label, so the legacy value stays
+    # visible to the reviewer instead of being silently renamed.
+    assert "label:    численный факт" in sample
 
 
 def test_missing_journal_prints_a_clear_message(tmp_path: Path, capsys):

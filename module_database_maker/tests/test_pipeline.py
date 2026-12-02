@@ -715,6 +715,35 @@ def test_resume_with_a_different_window_exits_and_names_the_key(tmp_path: Path):
     assert "--force" in message
 
 
+def test_resume_with_an_older_prompt_version_exits_and_names_the_key(
+    tmp_path: Path,
+):
+    cfg = make_config(tmp_path)
+    run_pipeline(cfg, RecordingExtractor())
+
+    state_path = Path(cfg.state_file)  # type: ignore[arg-type]
+    state = read_state(cfg)
+    assert state["prompt_version"] == PROMPT_VERSION
+    assert PROMPT_VERSION != "4"
+    state["prompt_version"] = "4"  # a journal from the previous prompt generation
+    StateStore.save(state_path, state)
+
+    incompatible = replace(cfg, resume=True)
+    pipeline = Pipeline(
+        incompatible, logging.getLogger(LOGGER_NAME), None, "20261201_120001"
+    )
+    pipeline.extractor = RecordingExtractor()
+
+    with pytest.raises(SystemExit) as excinfo:
+        pipeline.run()
+
+    message = str(excinfo.value)
+    assert "cannot resume" in message
+    assert "prompt_version" in message
+    assert "4" in message
+    assert "--force" in message
+
+
 def test_existing_journal_without_resume_or_force_exits(tmp_path: Path):
     cfg = make_config(tmp_path)
     run_pipeline(cfg, RecordingExtractor())
