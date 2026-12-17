@@ -15,6 +15,7 @@ Error handling rules:
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -37,6 +38,7 @@ from .schema import (
     DEFAULT_LEAF_CAP,
     DEFAULT_MAX_DEPTH,
     SCHEMA_VERSION,
+    normalize_title,
 )
 from .store import Store, StoreError
 from .units import make_units
@@ -251,7 +253,28 @@ def _propose_topics_once(
     except LLMError as exc:
         logger.warning("topic proposal failed: %s", exc)
         return None
-    return _parse_topics(response)
+    topics = _parse_topics(response)
+    if topics is None:
+        return None
+    if not (min_topics <= len(topics) <= max_topics):
+        logger.warning(
+            "topic proposal returned %d topics (expected %d..%d)",
+            len(topics),
+            min_topics,
+            max_topics,
+        )
+        return None
+    seen_titles: set[str] = set()
+    for topic in topics:
+        normalized = normalize_title(str(topic.get("title") or ""))
+        if not normalized or normalized in seen_titles:
+            logger.warning(
+                "topic proposal has empty or duplicate title: %r",
+                topic.get("title"),
+            )
+            return None
+        seen_titles.add(normalized)
+    return topics
 
 
 def _propose_split_topics(
@@ -273,6 +296,25 @@ def _propose_split_topics(
         if topics:
             return topics
     return None
+
+
+def _assignments_valid(
+    parsed: list[tuple[str, str]] | None,
+    batch_ids: set[str],
+    offered: set[str],
+) -> bool:
+    """Whether ``parsed`` covers every item exactly once with known topics."""
+
+    if parsed is None:
+        return False
+    seen: set[str] = set()
+    for item_id, topic_id in parsed:
+        if item_id not in batch_ids or item_id in seen:
+            return False
+        if topic_id not in offered:
+            return False
+        seen.add(item_id)
+    return seen == batch_ids
 
 
 def _assign_batch(
@@ -309,7 +351,7 @@ def _assign_batch(
             parsed = None
             continue
         parsed = _parse_assignments(response)
-        if parsed is not None:
+        if _assignments_valid(parsed, batch_ids, offered):
             break
 
     valid: dict[str, str] = {}
@@ -779,16 +821,44 @@ def build_tree(
 # --------------------------------------------------------------------------- #
 
 
-def _remove_db_files(path: Path) -> None:
-    for suffix in ("", "-wal", "-shm"):
-        candidate = Path(str(path) + suffix)
-        try:
-            if candidate.exists() or candidate.is_symlink():
-                candidate.unlink()
-        except OSError as exc:
-            raise StoreError(
-                f"failed to remove database file {candidate}: {exc}"
-            ) from exc
+def _llm_model(llm: Any) -> str:
+    """Return the resolved model id of a plain or cached LLM client."""
+
+    model = str(getattr(llm, "model", "") or "")
+    if model:
+        return model
+    inner = getattr(llm, "llm", None)
+    if inner is not None:
+        return str(getattr(inner, "model", "") or "")
+    return ""
+
+
+def _unlink_quiet(path: Path) -> None:
+    try:
+        if path.exists() or path.is_symlink():
+            path.unlink()
+    except OSError:
+        logger.debug("failed to remove %s", path, exc_info=True)
+
+
+def _remove_sidecars(path: Path) -> None:
+    for suffix in ("-wal", "-shm"):
+        _unlink_quiet(Path(str(path) + suffix))
+
+
+def _build_tmp_path(path: Path) -> Path:
+    parent = path.parent if str(path.parent) else Path(".")
+    base = f".{path.name}.{os.getpid()}"
+    candidate = parent / f"{base}.tmp"
+    counter = 1
+    while (
+        candidate.exists()
+        or Path(str(candidate) + "-wal").exists()
+        or Path(str(candidate) + "-shm").exists()
+    ):
+        candidate = parent / f"{base}.{counter}.tmp"
+        counter += 1
+    return candidate
 
 
 def build_database(
@@ -802,13 +872,20 @@ def build_database(
     batch_size: int = DEFAULT_BATCH_SIZE,
     progress: Callable[[str], None] | None = None,
 ) -> BuildResult:
-    """Create a fresh knowledge-tree database and build its tree."""
+    """Create a fresh knowledge-tree database and build its tree.
+
+    The database is built in a temporary file next to the target and moved
+    into place atomically only after a successful build, so an existing
+    target with ``overwrite=True`` is left untouched on any failure.
+    """
 
     path = Path(db_path)
-    if path.exists():
-        if not overwrite:
-            raise StoreError(f"database already exists: {path}")
-        _remove_db_files(path)
+    journals = [Path(journal_path) for journal_path in journal_paths]
+    for journal in journals:
+        if not journal.exists() or not journal.is_file():
+            raise FileNotFoundError(f"journal not found: {journal}")
+    if path.exists() and not overwrite:
+        raise StoreError(f"database already exists: {path}")
 
     meta = {
         "schema_version": str(SCHEMA_VERSION),
@@ -817,16 +894,17 @@ def build_database(
         "leaf_cap": str(int(leaf_cap)),
         "max_depth": str(int(max_depth)),
     }
-    store = Store.create(path, meta=meta)
+    tmp = _build_tmp_path(path)
+    store: Store | None = None
+    success = False
     try:
+        store = Store.create(tmp, meta=meta)
         imports: list[ImportResult] = []
-        for journal_path in journal_paths:
-            imports.append(import_journal(store, journal_path))
-            _notify(progress, f"импортирован журнал: {journal_path}")
+        for journal in journals:
+            imports.append(import_journal(store, journal))
+            _notify(progress, f"импортирован журнал: {journal}")
 
         if store.overview()["records"] == 0:
-            store.close()
-            _remove_db_files(path)
             raise StoreError("no records imported; database not created")
 
         cached = CachedLLM(llm, store.cache_get, store.cache_put)
@@ -838,10 +916,22 @@ def build_database(
             batch_size=batch_size,
             progress=progress,
         )
-        model = str(getattr(llm, "model", "") or "") or str(
-            getattr(cached, "model", "") or ""
-        )
+        model = _llm_model(cached) or _llm_model(llm)
         store.set_meta("llm_model", model)
+        try:
+            store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception:  # noqa: BLE001 - best effort before closing the temp db
+            logger.debug("wal checkpoint failed for temp db", exc_info=True)
+        store.close()
+        store = None
+        _remove_sidecars(tmp)
+        os.replace(tmp, path)
+        success = True
+        _remove_sidecars(path)
         return BuildResult(imports=imports, tree=tree_stats)
     finally:
-        store.close()
+        if store is not None:
+            store.close()
+        if not success:
+            _unlink_quiet(tmp)
+            _remove_sidecars(tmp)

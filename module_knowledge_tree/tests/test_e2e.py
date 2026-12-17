@@ -340,6 +340,36 @@ def test_build_then_query_then_add_then_merge(tmp_path: Path, monkeypatch, capsy
     assert code == 2 and "error:" in err
 
 
+def test_add_empty_journal_exits_2_without_journal_row(
+    tmp_path: Path, monkeypatch, capsys, journals
+):
+    journal_a, _journal_b = journals
+    db = tmp_path / "db.db"
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("\n   \n", encoding="utf-8")
+    fake = FakeKBLLM()
+
+    code, _out, err = _run(
+        monkeypatch, fake, capsys,
+        "build", "--journal", str(journal_a), "--db", str(db),
+    )
+    assert code == 0, err
+    with Store.open(db, readonly=True) as store:
+        journals_before = store.overview()["journals"]
+
+    code, out, err = _run(
+        monkeypatch, fake, capsys,
+        "add", "--db", str(db), "--journal", str(empty),
+    )
+    assert code == 2
+    assert out == ""
+    assert err.startswith("error:")
+    assert "journal has no records" in err
+    with Store.open(db, readonly=True) as store:
+        assert store.overview()["journals"] == journals_before
+        assert store.check() == []
+
+
 def test_add_into_tree_less_db_builds_tree(tmp_path: Path, monkeypatch, capsys):
     journal_a = tmp_path / "a.jsonl"
     _write_journal(journal_a, _rows_a()[:4])

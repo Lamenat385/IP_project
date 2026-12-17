@@ -374,6 +374,48 @@ def test_find_limit(kb_db, capsys):
     assert len(data["records"]) == 1
 
 
+def test_find_label_node_candidate_pool(tmp_path, capsys):
+    path = tmp_path / "pool.sqlite"
+    with Store.create(path) as store:
+        journal_id = store.begin_journal("sha-pool", "pool.jsonl")
+        root = store.create_node(parent_id=None, title="Корпус")
+        first = store.create_node(
+            parent_id=root, title="Кристалл альфа", summary="",
+            keywords=[],
+        )
+        second = store.create_node(
+            parent_id=root, title="Кристалл бета", summary="",
+            keywords=[],
+        )
+        ranked = store.find_nodes("кристалл", limit=10)
+        ranked_ids = [int(node["node_id"]) for node in ranked]
+        assert first in ranked_ids and second in ranked_ids
+        # Only the second-ranked node subtree gets a record with the label.
+        target_id = ranked_ids[1]
+        other_id = ranked_ids[0]
+        label_uid = record_uid("Закон о минералах", "закон")
+        store.insert_record_if_new(
+            label_uid, "закон", "Закон о минералах",
+            "Твёрдое тело имеет значение",
+        )
+        store.insert_occurrence(journal_id, "E000001", label_uid)
+        store.finish_journal(
+            journal_id, records_total=1, records_new=1, records_dup=0
+        )
+        store.attach_records(target_id, [label_uid])
+
+    code, out, err = _run(
+        capsys, "find", "--db", str(path), "кристалл",
+        "--label", "закон", "--limit", "1", "--json",
+    )
+    assert code == 0
+    assert err == ""
+    data = json.loads(out)
+    assert [node["node_id"] for node in data["nodes"]] == [target_id]
+    assert target_id != other_id
+    assert data["records"] == []
+
+
 # --------------------------------------------------------------------------- #
 # record / path
 # --------------------------------------------------------------------------- #
@@ -621,6 +663,8 @@ def test_build_wiring_flags_and_report(
     db = tmp_path / "out.sqlite"
     j1 = tmp_path / "a.jsonl"
     j2 = tmp_path / "b.jsonl"
+    j1.write_text("", encoding="utf-8")
+    j2.write_text("", encoding="utf-8")
     captured: dict = {}
 
     def fake_build_database(
@@ -701,6 +745,7 @@ def test_build_wiring_flags_and_report(
 def test_build_defaults(tmp_path, monkeypatch, fake_llm, capsys):
     db = tmp_path / "out.sqlite"
     j1 = tmp_path / "a.jsonl"
+    j1.write_text("", encoding="utf-8")
     captured: dict = {}
 
     def fake_build_database(
@@ -752,11 +797,13 @@ def test_build_llm_unavailable(tmp_path, monkeypatch, capsys):
         nonlocal called
         called = True
 
+    journal = tmp_path / "j.jsonl"
+    journal.write_text("", encoding="utf-8")
     monkeypatch.setattr(cli, "LLM", UnavailableLLM)
     _install_build(monkeypatch, fake_build_database)
     code, out, err = _run(
         capsys, "build", "--db", str(tmp_path / "x.sqlite"),
-        "--journal", str(tmp_path / "j.jsonl"),
+        "--journal", str(journal),
     )
     assert code == 2
     assert out == ""
@@ -769,6 +816,9 @@ def test_add_loops_over_journals(tmp_path, monkeypatch, fake_llm, capsys):
     db = tmp_path / "kb.sqlite"
     j1 = tmp_path / "a.jsonl"
     j2 = tmp_path / "b.jsonl"
+    db.write_bytes(b"")
+    j1.write_text("", encoding="utf-8")
+    j2.write_text("", encoding="utf-8")
     calls: list[dict] = []
 
     def fake_add_journal(
@@ -852,6 +902,8 @@ def test_merge_wiring_and_report(tmp_path, monkeypatch, fake_llm, capsys):
     a = tmp_path / "a.sqlite"
     b = tmp_path / "b.sqlite"
     out_path = tmp_path / "out.sqlite"
+    a.write_bytes(b"")
+    b.write_bytes(b"")
     captured: dict = {}
 
     def fake_merge_databases(
@@ -913,15 +965,20 @@ def test_merge_wiring_and_report(tmp_path, monkeypatch, fake_llm, capsys):
 
 
 def test_merge_store_error_exit_2(tmp_path, monkeypatch, fake_llm, capsys):
+    a = tmp_path / "a.sqlite"
+    b = tmp_path / "b.sqlite"
+    a.write_bytes(b"")
+    b.write_bytes(b"")
+
     def fake_merge_databases(*args, **kwargs):
         raise StoreError("out совпадает с a")
 
     _install_merge(monkeypatch, merge=fake_merge_databases)
     code, out, err = _run(
         capsys, "merge",
-        "--a", str(tmp_path / "a.sqlite"),
-        "--b", str(tmp_path / "b.sqlite"),
-        "--out", str(tmp_path / "a.sqlite"),
+        "--a", str(a),
+        "--b", str(b),
+        "--out", str(a),
     )
     assert code == 2
     assert out == ""
@@ -930,6 +987,11 @@ def test_merge_store_error_exit_2(tmp_path, monkeypatch, fake_llm, capsys):
 
 
 def test_merge_llm_unavailable(tmp_path, monkeypatch, capsys):
+    a = tmp_path / "a.sqlite"
+    b = tmp_path / "b.sqlite"
+    a.write_bytes(b"")
+    b.write_bytes(b"")
+
     class UnavailableLLM:
         def __init__(self, **kwargs):
             pass
@@ -944,14 +1006,65 @@ def test_merge_llm_unavailable(tmp_path, monkeypatch, capsys):
     _install_merge(monkeypatch, merge=fake_merge_databases)
     code, out, err = _run(
         capsys, "merge",
-        "--a", str(tmp_path / "a.sqlite"),
-        "--b", str(tmp_path / "b.sqlite"),
+        "--a", str(a),
+        "--b", str(b),
         "--out", str(tmp_path / "c.sqlite"),
     )
     assert code == 2
     assert out == ""
     assert err.startswith("error:")
     assert "нет модели" in err
+
+
+def test_missing_input_files_reported_before_model(tmp_path, monkeypatch, capsys):
+    constructed: list[object] = []
+    ensure_calls = 0
+
+    class UnavailableLLM:
+        def __init__(self, **kwargs):
+            constructed.append(kwargs)
+
+        def ensure_model(self):
+            nonlocal ensure_calls
+            ensure_calls += 1
+            raise LLMUnavailable("модель недоступна")
+
+    monkeypatch.setattr(cli, "LLM", UnavailableLLM)
+    _install_build(monkeypatch, lambda *a, **k: pytest.fail("build called"))
+    _install_merge(
+        monkeypatch,
+        add=lambda *a, **k: pytest.fail("add called"),
+        merge=lambda *a, **k: pytest.fail("merge called"),
+    )
+    missing_journal = tmp_path / "missing.jsonl"
+    db = tmp_path / "db.sqlite"
+    db.write_bytes(b"")
+
+    cases = [
+        (
+            ["build", "--db", str(tmp_path / "x.sqlite"),
+             "--journal", str(missing_journal)],
+            str(missing_journal),
+        ),
+        (
+            ["add", "--db", str(db), "--journal", str(missing_journal)],
+            str(missing_journal),
+        ),
+        (
+            ["merge", "--a", str(tmp_path / "missing_a.sqlite"),
+             "--b", str(db), "--out", str(tmp_path / "out.sqlite")],
+            str(tmp_path / "missing_a.sqlite"),
+        ),
+    ]
+    for argv, expected_path in cases:
+        code, out, err = _run(capsys, *argv)
+        assert code == 2, argv
+        assert out == ""
+        assert err.startswith("error:")
+        assert expected_path in err
+        assert "модель недоступна" not in err
+    assert constructed == []
+    assert ensure_calls == 0
 
 
 # --------------------------------------------------------------------------- #

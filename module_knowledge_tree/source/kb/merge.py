@@ -112,6 +112,37 @@ def _validate_caps(leaf_cap: int, max_depth: int, batch_size: int) -> None:
         raise ValueError("batch_size must be positive")
 
 
+def _llm_model(llm: Any) -> str:
+    """Return the resolved model id of a plain or cached LLM client."""
+
+    model = str(getattr(llm, "model", "") or "")
+    if model:
+        return model
+    inner = getattr(llm, "llm", None)
+    if inner is not None:
+        return str(getattr(inner, "model", "") or "")
+    return ""
+
+
+def _update_meta(
+    store: Store,
+    *,
+    leaf_cap: int,
+    max_depth: int,
+    llm: Any,
+) -> None:
+    """Record the effective build/merge parameters and model in ``meta``."""
+
+    store.set_meta_many(
+        {
+            "leaf_cap": str(int(leaf_cap)),
+            "max_depth": str(int(max_depth)),
+            "kb_prompt_version": KB_PROMPT_VERSION,
+            "llm_model": _llm_model(llm),
+        }
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Data merge (journals / records / occurrences)
 # --------------------------------------------------------------------------- #
@@ -393,16 +424,16 @@ def _merge_pair(
     b_node: Mapping[str, Any],
     llm: Any,
     stats: MergeStats,
-    matched_target_ids: list[int],
-    seen_target_ids: set[int],
+    split_node_ids: list[int],
+    seen_split_ids: set[int],
     progress: Callable[[str], None] | None,
 ) -> None:
     a_id = int(a_node["node_id"])
     b_id = int(b_node["node_id"])
     stats.nodes_matched += 1
-    if a_id not in seen_target_ids:
-        seen_target_ids.add(a_id)
-        matched_target_ids.append(a_id)
+    if a_id not in seen_split_ids:
+        seen_split_ids.add(a_id)
+        split_node_ids.append(a_id)
 
     _attach_new_records(target, source, a_id, b_id, stats)
 
@@ -416,7 +447,10 @@ def _merge_pair(
         b_child_id = int(b_child["node_id"])
         a_child = matched_by_b.get(b_child_id)
         if a_child is None:
-            _copy_subtree(target, source, b_child, a_id, stats)
+            new_id = _copy_subtree(target, source, b_child, a_id, stats)
+            if new_id not in seen_split_ids:
+                seen_split_ids.add(new_id)
+                split_node_ids.append(new_id)
         else:
             _merge_pair(
                 target,
@@ -425,8 +459,8 @@ def _merge_pair(
                 b_child,
                 llm,
                 stats,
-                matched_target_ids,
-                seen_target_ids,
+                split_node_ids,
+                seen_split_ids,
                 progress,
             )
 
@@ -446,21 +480,47 @@ def _merge_trees(
     if not source_tops:
         return
 
-    matched_target_ids: list[int] = []
-    seen_target_ids: set[int] = set()
+    split_node_ids: list[int] = []
+    seen_split_ids: set[int] = set()
     target_tops = target.top_nodes()
 
     if not target_tops:
         for b_node in source_tops:
-            _copy_subtree(target, source, b_node, None, stats)
+            new_id = _copy_subtree(target, source, b_node, None, stats)
+            if new_id not in seen_split_ids:
+                seen_split_ids.add(new_id)
+                split_node_ids.append(new_id)
+    elif len(source_tops) == 1 and len(target_tops) == 1:
+        # A tree always has exactly one root.  When both sides have a single
+        # top node (e.g. the root was renamed), merge them as a matched pair
+        # instead of creating a second root.
+        _merge_pair(
+            target,
+            source,
+            target_tops[0],
+            source_tops[0],
+            llm,
+            stats,
+            split_node_ids,
+            seen_split_ids,
+            progress,
+        )
     else:
         pairs = match_nodes(target_tops, source_tops, llm, progress=progress)
         matched_by_b = {int(b["node_id"]): a for a, b in pairs}
+        target_root_id = int(target_tops[0]["node_id"])
         for b_node in source_tops:
             b_id = int(b_node["node_id"])
             a_node = matched_by_b.get(b_id)
             if a_node is None:
-                _copy_subtree(target, source, b_node, None, stats)
+                # Never create a second root: unmatched source tops become
+                # children of target's single root.
+                new_id = _copy_subtree(
+                    target, source, b_node, target_root_id, stats
+                )
+                if new_id not in seen_split_ids:
+                    seen_split_ids.add(new_id)
+                    split_node_ids.append(new_id)
             else:
                 _merge_pair(
                     target,
@@ -469,13 +529,13 @@ def _merge_trees(
                     b_node,
                     llm,
                     stats,
-                    matched_target_ids,
-                    seen_target_ids,
+                    split_node_ids,
+                    seen_split_ids,
                     progress,
                 )
 
     split_stats = SplitStats()
-    for node_id in matched_target_ids:
+    for node_id in split_node_ids:
         build.split_oversized(
             target,
             llm,
@@ -520,6 +580,9 @@ def merge_store_into(
     _notify(progress, "данные объединены")
 
     if not source.top_nodes():
+        _update_meta(
+            target, leaf_cap=leaf_cap, max_depth=max_depth, llm=llm
+        )
         return stats
 
     with target.transaction():
@@ -533,6 +596,9 @@ def merge_store_into(
             batch_size=batch_size,
             progress=progress,
         )
+        _update_meta(
+            target, leaf_cap=leaf_cap, max_depth=max_depth, llm=llm
+        )
     _notify(progress, "деревья объединены")
     return stats
 
@@ -540,18 +606,6 @@ def merge_store_into(
 # --------------------------------------------------------------------------- #
 # Public API: merge_databases
 # --------------------------------------------------------------------------- #
-
-
-def _remove_db_files(path: Path) -> None:
-    for suffix in ("", "-wal", "-shm"):
-        candidate = Path(str(path) + suffix)
-        try:
-            if candidate.exists() or candidate.is_symlink():
-                candidate.unlink()
-        except OSError as exc:
-            raise StoreError(
-                f"failed to remove database file {candidate}: {exc}"
-            ) from exc
 
 
 def merge_databases(
@@ -606,6 +660,11 @@ def merge_databases(
     }
     try:
         shutil.copy2(a, tmp)
+        # Preserve committed but not yet checkpointed data from A's WAL.
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(str(a) + suffix)
+            if sidecar.exists():
+                shutil.copy2(sidecar, Path(str(tmp) + suffix))
         target = Store.open(tmp)
         source = Store.open(b, readonly=True)
         cached = _as_cached(llm, target)
@@ -635,10 +694,19 @@ def merge_databases(
             except OSError:
                 logger.debug("failed to remove temp wal file", exc_info=True)
 
-        if overwrite:
-            _remove_db_files(out)
         os.replace(tmp, out)
         success = True
+        # Remove stale sidecars of the previous output database only after
+        # the atomic replace succeeded, so a failed replace leaves it intact.
+        for suffix in ("-wal", "-shm"):
+            stale = Path(str(out) + suffix)
+            try:
+                if stale.exists() or stale.is_symlink():
+                    stale.unlink()
+            except OSError:
+                logger.debug(
+                    "failed to remove stale output sidecar", exc_info=True
+                )
         return stats
     finally:
         if source is not None:
@@ -742,6 +810,13 @@ def add_journal(
     store = Store.open(db_path)
     try:
         imported = importer.import_journal(store, journal_path)
+        if imported.records_total == 0 and not imported.skipped:
+            with store.transaction():
+                store.conn.execute(
+                    "DELETE FROM journals WHERE journal_id = ?",
+                    (imported.journal_id,),
+                )
+            raise StoreError(f"journal has no records: {journal_path}")
         _notify(
             progress,
             f"журнал импортирован: записей {imported.records_total}, "
@@ -749,6 +824,9 @@ def add_journal(
         )
         pending = store.unplaced_records()
         if not pending:
+            _update_meta(
+                store, leaf_cap=leaf_cap, max_depth=max_depth, llm=llm
+            )
             return AddStats(imported=imported, pending=0, merge=None)
 
         cached = _as_cached(llm, store)
@@ -768,6 +846,9 @@ def add_journal(
                 splits=tree.splits,
                 fallback_splits=tree.fallback_splits,
                 refreshed=tree.refreshed,
+            )
+            _update_meta(
+                store, leaf_cap=leaf_cap, max_depth=max_depth, llm=cached
             )
             return AddStats(
                 imported=imported,

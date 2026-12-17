@@ -126,14 +126,25 @@ def _print_add_result(stats: Any) -> None:
 # --------------------------------------------------------------------------- #
 # Write commands (lazy import of build/merge)
 # --------------------------------------------------------------------------- #
+def _require_input_file(path: Path, what: str) -> None:
+    """Raise ``FileNotFoundError`` if an input file is missing or not a file."""
+
+    if not path.exists() or not path.is_file():
+        raise FileNotFoundError(f"{what} not found: {path}")
+
+
 def _cmd_build(args: argparse.Namespace) -> int:
     from .build import build_database
 
+    db_path = Path(args.db)
+    journal_paths = [Path(journal) for journal in args.journal]
+    for journal_path in journal_paths:
+        _require_input_file(journal_path, "journal")
     llm = _make_llm(args)
     llm.ensure_model()
     result = build_database(
-        Path(args.db),
-        [Path(journal) for journal in args.journal],
+        db_path,
+        journal_paths,
         llm,
         overwrite=args.overwrite,
         leaf_cap=args.leaf_cap,
@@ -147,13 +158,17 @@ def _cmd_build(args: argparse.Namespace) -> int:
 def _cmd_add(args: argparse.Namespace) -> int:
     from .merge import add_journal
 
+    db_path = Path(args.db)
+    _require_input_file(db_path, "database")
+    journal_paths = [Path(journal) for journal in args.journal]
+    for journal_path in journal_paths:
+        _require_input_file(journal_path, "journal")
     llm = _make_llm(args)
     llm.ensure_model()
-    db_path = Path(args.db)
-    for journal in args.journal:
+    for journal_path in journal_paths:
         stats = add_journal(
             db_path,
-            Path(journal),
+            journal_path,
             llm,
             leaf_cap=args.leaf_cap,
             max_depth=args.max_depth,
@@ -166,11 +181,15 @@ def _cmd_add(args: argparse.Namespace) -> int:
 def _cmd_merge(args: argparse.Namespace) -> int:
     from .merge import merge_databases
 
+    a_path = Path(args.a)
+    b_path = Path(args.b)
+    _require_input_file(a_path, "database")
+    _require_input_file(b_path, "database")
     llm = _make_llm(args)
     llm.ensure_model()
     stats = merge_databases(
-        Path(args.a),
-        Path(args.b),
+        a_path,
+        b_path,
         Path(args.out),
         llm,
         overwrite=args.overwrite,
@@ -349,20 +368,24 @@ def _cmd_find(args: argparse.Namespace) -> int:
     if args.limit < 0:
         raise ValueError("--limit не может быть отрицательным")
     with Store.open(Path(args.db), readonly=True) as store:
-        nodes = store.find_nodes(args.query, limit=args.limit)
         if args.label is not None:
+            # Label filtering happens after FTS ranking, so fetch a larger
+            # candidate pool before filtering and slicing to --limit.
+            pool_limit = max(args.limit * 5, 50)
+            candidates = store.find_nodes(args.query, limit=pool_limit)
             nodes = [
                 node
-                for node in nodes
+                for node in candidates
                 if store.labels_count(int(node["node_id"])).get(
                     args.label, 0
                 )
                 > 0
-            ]
+            ][: args.limit]
             records = store.find_records(
                 args.query, limit=args.limit, label=args.label
             )
         else:
+            nodes = store.find_nodes(args.query, limit=args.limit)
             records = store.find_records(args.query, limit=args.limit)
         if args.as_json:
             _print_json({"nodes": nodes, "records": records})

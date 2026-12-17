@@ -10,7 +10,7 @@ from typing import Any, Callable
 import pytest
 
 from source.kb.build import build_database
-from source.kb.importer import import_journal
+from source.kb.importer import file_sha256, import_journal
 from source.kb.llm import LLMError, LLMUnavailable
 from source.kb.merge import (
     AddStats,
@@ -21,6 +21,7 @@ from source.kb.merge import (
 )
 from source.kb.prompts import (
     ASSIGN_SCHEMA,
+    KB_PROMPT_VERSION,
     MATCH_SCHEMA,
     SUMMARY_SCHEMA,
     TOPICS_SCHEMA,
@@ -1255,3 +1256,494 @@ def test_merge_source_without_tree_merges_data_only(tmp_path):
         assert store.overview()["nodes"] == 2
         assert store.overview()["unplaced"] == 1
         assert store.record_node(u_b) is None
+
+
+# --------------------------------------------------------------------------- #
+# Audit fixes: single root, copied-subtree caps, tree-less target, meta
+# --------------------------------------------------------------------------- #
+
+
+def test_merge_into_tree_less_target_splits_copied_oversized_node(tmp_path):
+    texts = [f"Запись источника без дерева номер {index}" for index in range(1, 11)]
+    records = [
+        (f"E{index:06d}", "факт", f"Сводка {index}", texts[index - 1])
+        for index in range(1, 11)
+    ]
+    uids = [uid(text, "факт") for text in texts]
+    source_db = create_tree_db(
+        tmp_path / "source.sqlite",
+        tmp_path / "source.jsonl",
+        records,
+        {"title": "Корпус", "uids": uids},
+    )
+    target_db = tmp_path / "target.sqlite"
+    Store.create(
+        target_db,
+        meta={"kb_prompt_version": "1", "leaf_cap": "20", "max_depth": "4"},
+    ).close()
+
+    with Store.open(target_db) as target, Store.open(
+        source_db, readonly=True
+    ) as source:
+        stats = merge_store_into(
+            target, source, FakeLLM(), leaf_cap=2, max_depth=2, batch_size=4
+        )
+
+    assert stats.nodes_added == 1  # copied source top node
+    assert stats.splits >= 1
+    assert stats.records_merged == 10
+    with Store.open(target_db) as store:
+        assert store.check() == []
+        tops = store.top_nodes()
+        assert len(tops) == 1
+        root = tops[0]
+        assert store.children(root["node_id"])
+        assert store.node_records(root["node_id"]) == []
+        assert store.overview()["nodes"] > 1
+        assert store.overview()["unplaced"] == 0
+        placed: set[str] = set()
+        for row in store.conn.execute("SELECT node_id FROM nodes").fetchall():
+            placed.update(
+                record["uid"]
+                for record in store.node_records(int(row[0]))
+            )
+        assert placed == set(uids)
+
+
+def test_merge_different_root_titles_keeps_single_root_and_merges_children(
+    tmp_path,
+):
+    text_a = "Запись A общего раздела"
+    text_b = "Запись B общего раздела"
+    text_b2 = "Запись B дополнительного раздела"
+    u_a, u_b, u_b2 = uid(text_a), uid(text_b), uid(text_b2)
+    a = create_tree_db(
+        tmp_path / "a.sqlite",
+        tmp_path / "a.jsonl",
+        [("E000001", "факт", "Сводка A", text_a)],
+        {
+            "title": "Корпус A",
+            "children": [
+                {
+                    "title": "Общий раздел",
+                    "keywords": ["общий", "раздел"],
+                    "uids": [u_a],
+                }
+            ],
+        },
+    )
+    b = create_tree_db(
+        tmp_path / "b.sqlite",
+        tmp_path / "b.jsonl",
+        [
+            ("E000001", "факт", "Сводка B", text_b),
+            ("E000002", "факт", "Сводка B2", text_b2),
+        ],
+        {
+            "title": "Корпус B",
+            "children": [
+                {
+                    "title": "Общий раздел",
+                    "keywords": ["общий", "раздел"],
+                    "uids": [u_b],
+                },
+                {
+                    "title": "Дополнительный раздел",
+                    "keywords": ["дополнительный", "раздел"],
+                    "uids": [u_b2],
+                },
+            ],
+        },
+    )
+    out = tmp_path / "out.sqlite"
+
+    stats = merge_databases(a, b, out, FakeLLM())
+
+    assert stats.nodes_matched == 2  # root pair + shared child
+    assert stats.nodes_added == 1
+    with Store.open(out) as store:
+        assert store.check() == []
+        tops = store.top_nodes()
+        assert len(tops) == 1
+        assert tops[0]["title"] == "Корпус A"
+        assert sorted(child_titles(store, tops[0]["node_id"])) == [
+            "Дополнительный раздел",
+            "Общий раздел",
+        ]
+        assert store.record_node(u_a)["title"] == "Общий раздел"
+        assert store.record_node(u_b)["title"] == "Общий раздел"
+        assert store.record_node(u_b2)["title"] == "Дополнительный раздел"
+
+
+def test_merge_unmatched_source_top_becomes_child_of_target_root(tmp_path):
+    text_a = "Запись цели с корнем"
+    text_b1 = "Запись источника в корне"
+    text_b2 = "Запись источника отдельной темы"
+    u_a, u_b1, u_b2 = uid(text_a), uid(text_b1), uid(text_b2)
+    a = create_tree_db(
+        tmp_path / "a.sqlite",
+        tmp_path / "a.jsonl",
+        [("E000001", "факт", "Сводка A", text_a)],
+        {"title": "Корпус", "uids": [u_a]},
+    )
+    write_journal_file(
+        tmp_path / "b.jsonl",
+        [
+            ("E000001", "факт", "Сводка B1", text_b1),
+            ("E000002", "факт", "Сводка B2", text_b2),
+        ],
+    )
+    b = tmp_path / "b.sqlite"
+    source = Store.create(
+        b,
+        meta={"kb_prompt_version": "1", "leaf_cap": "20", "max_depth": "4"},
+    )
+    try:
+        import_journal(source, tmp_path / "b.jsonl")
+        src_root = source.create_node(
+            parent_id=None, title="Корпус", summary="", keywords=()
+        )
+        source.attach_records(src_root, [u_b1])
+        extra = source.create_node(
+            parent_id=None,
+            title="Отдельная тема",
+            summary="",
+            keywords=[],
+        )
+        source.attach_records(extra, [u_b2])
+    finally:
+        source.close()
+
+    out = tmp_path / "out.sqlite"
+    stats = merge_databases(a, b, out, FakeLLM())
+
+    assert stats.nodes_matched == 1  # source root matched target root
+    assert stats.nodes_added == 1
+    with Store.open(out) as store:
+        assert store.check() == []
+        tops = store.top_nodes()
+        assert len(tops) == 1
+        assert tops[0]["title"] == "Корпус"
+        root_children = {
+            child["title"]: child
+            for child in store.children(tops[0]["node_id"])
+        }
+        assert set(root_children) == {"Отдельная тема"}
+        assert store.record_node(u_b1)["node_id"] == tops[0]["node_id"]
+        assert (
+            store.record_node(u_b2)["node_id"]
+            == root_children["Отдельная тема"]["node_id"]
+        )
+        assert store.record_node(u_a)["node_id"] == tops[0]["node_id"]
+
+
+def test_merge_unmatched_copied_child_split_with_smaller_leaf_cap(tmp_path):
+    text_a = "Запись цели для копируемого поддерева"
+    texts_b = [
+        f"Запись источника большого раздела {index}" for index in range(1, 11)
+    ]
+    uids_b = [uid(text) for text in texts_b]
+    a = create_tree_db(
+        tmp_path / "a.sqlite",
+        tmp_path / "a.jsonl",
+        [("E000001", "факт", "Сводка A", text_a)],
+        {"title": "Корпус", "uids": [uid(text_a)]},
+    )
+    b = create_tree_db(
+        tmp_path / "b.sqlite",
+        tmp_path / "b.jsonl",
+        [
+            (f"E{index:06d}", "факт", f"Сводка {index}", texts_b[index - 1])
+            for index in range(1, 11)
+        ],
+        {
+            "title": "Корпус",
+            "children": [
+                {
+                    "title": "Большой раздел",
+                    "keywords": ["большой", "раздел"],
+                    "uids": uids_b,
+                }
+            ],
+        },
+    )
+    out = tmp_path / "out.sqlite"
+
+    stats = merge_databases(
+        a, b, out, FakeLLM(), leaf_cap=2, max_depth=2, batch_size=4
+    )
+
+    assert stats.nodes_matched == 1  # roots
+    assert stats.nodes_added == 1  # copied child subtree root
+    assert stats.splits >= 1
+    with Store.open(out) as store:
+        assert store.check() == []
+        tops = store.top_nodes()
+        assert len(tops) == 1
+        children = store.children(tops[0]["node_id"])
+        assert len(children) == 1
+        copied = children[0]
+        assert copied["title"] == "Большой раздел"
+        assert store.children(copied["node_id"])
+        assert store.node_records(copied["node_id"]) == []
+        assert store.overview()["unplaced"] == 0
+
+
+def test_merge_same_database_with_smaller_leaf_cap_splits(tmp_path):
+    texts = [f"Запись самослияния с новым капом {index}" for index in range(1, 7)]
+    uids = [uid(text) for text in texts]
+    a = create_tree_db(
+        tmp_path / "a.sqlite",
+        tmp_path / "a.jsonl",
+        [
+            (f"E{index:06d}", "факт", f"Сводка {index}", texts[index - 1])
+            for index in range(1, 7)
+        ],
+        {
+            "title": "Корпус",
+            "children": [
+                {
+                    "title": "Тема",
+                    "keywords": ["тема", "кап"],
+                    "uids": uids,
+                }
+            ],
+        },
+    )
+    out = tmp_path / "out.sqlite"
+
+    stats = merge_databases(
+        a, a, out, FakeLLM(), leaf_cap=2, max_depth=2, batch_size=4
+    )
+
+    assert stats.splits >= 1
+    with Store.open(out) as store:
+        assert store.check() == []
+        assert store.overview()["unplaced"] == 0
+        top = store.top_nodes()[0]
+        topic = store.children(top["node_id"])[0]
+        assert store.children(topic["node_id"])
+        assert store.node_records(topic["node_id"]) == []
+
+
+def test_merge_overwrite_replace_failure_preserves_old_out(
+    tmp_path, monkeypatch
+):
+    text_a = "Запись A для сбоя замены"
+    text_b = "Запись B для сбоя замены"
+    a = create_tree_db(
+        tmp_path / "a.sqlite",
+        tmp_path / "a.jsonl",
+        [("E000001", "факт", "Сводка A", text_a)],
+        {"title": "Корпус", "uids": [uid(text_a)]},
+    )
+    b = create_tree_db(
+        tmp_path / "b.sqlite",
+        tmp_path / "b.jsonl",
+        [("E000001", "факт", "Сводка B", text_b)],
+        {"title": "Корпус", "uids": [uid(text_b)]},
+    )
+    out = tmp_path / "out.sqlite"
+    original = b"ORIGINAL_OUT_CONTENT"
+    out.write_bytes(original)
+    stale_wal = Path(str(out) + "-wal")
+    stale_wal.write_bytes(b"stale-wal")
+    before_files = sorted(p.name for p in tmp_path.iterdir())
+
+    def boom(_src, _dst):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr("source.kb.merge.os.replace", boom)
+    with pytest.raises(OSError):
+        merge_databases(a, b, out, FakeLLM(), overwrite=True)
+
+    assert out.read_bytes() == original
+    assert stale_wal.read_bytes() == b"stale-wal"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before_files
+
+
+def test_merge_databases_copies_uncheckpointed_wal_of_input_a(tmp_path):
+    text_a = "Запись A в основной базе"
+    text_wal = "Запись A только в WAL"
+    text_b = "Запись B во второй базе"
+    u_wal = uid(text_wal, "закон")
+    a = create_tree_db(
+        tmp_path / "a.sqlite",
+        tmp_path / "a.jsonl",
+        [("E000001", "факт", "Сводка A", text_a)],
+        {"title": "Корпус", "uids": [uid(text_a)]},
+    )
+    wal_journal = write_journal_file(
+        tmp_path / "wal.jsonl",
+        [("E000002", "закон", "Сводка WAL", text_wal)],
+    )
+    b = create_tree_db(
+        tmp_path / "b.sqlite",
+        tmp_path / "b.jsonl",
+        [("E000001", "факт", "Сводка B", text_b)],
+        {"title": "Корпус", "uids": [uid(text_b)]},
+    )
+    out = tmp_path / "out.sqlite"
+
+    # Keep A open so its new journal/record stay committed only in A-wal.
+    holder = Store.open(a)
+    try:
+        import_journal(holder, wal_journal)
+        wal_path = Path(str(a) + "-wal")
+        assert wal_path.exists() and wal_path.stat().st_size > 0
+        merge_databases(a, b, out, FakeLLM())
+    finally:
+        holder.close()
+
+    with Store.open(out) as store:
+        assert store.check() == []
+        assert store.record(u_wal) is not None
+        assert {record["uid"] for record in store.iter_records()} == {
+            uid(text_a),
+            uid(text_b),
+            u_wal,
+        }
+        assert store.overview()["journals"] == 3
+
+
+def test_merge_updates_meta_and_keeps_created_at(tmp_path):
+    text_a = "Запись A для метаданных слияния"
+    text_b = "Запись B для метаданных слияния"
+    a = create_tree_db(
+        tmp_path / "a.sqlite",
+        tmp_path / "a.jsonl",
+        [("E000001", "факт", "Сводка A", text_a)],
+        {"title": "Корпус", "uids": [uid(text_a)]},
+    )
+    b = create_tree_db(
+        tmp_path / "b.sqlite",
+        tmp_path / "b.jsonl",
+        [("E000001", "факт", "Сводка B", text_b)],
+        {"title": "Корпус", "uids": [uid(text_b)]},
+    )
+    with Store.open(a) as store:
+        a_created_at = store.get_meta("created_at")
+        a_schema = store.get_meta("schema_version")
+    out = tmp_path / "out.sqlite"
+
+    merge_databases(
+        a,
+        b,
+        out,
+        FakeLLM(model="merged-model"),
+        leaf_cap=7,
+        max_depth=3,
+        batch_size=5,
+    )
+
+    with Store.open(out) as store:
+        assert store.check() == []
+        assert store.get_meta("leaf_cap") == "7"
+        assert store.get_meta("max_depth") == "3"
+        assert store.get_meta("llm_model") == "merged-model"
+        assert store.get_meta("kb_prompt_version") == KB_PROMPT_VERSION
+        assert store.get_meta("created_at") == a_created_at
+        assert store.get_meta("schema_version") == a_schema
+
+
+def test_merge_store_into_updates_target_meta(tmp_path):
+    text_a = "Запись A прямого слияния"
+    text_b = "Запись B прямого слияния"
+    a = create_tree_db(
+        tmp_path / "a.sqlite",
+        tmp_path / "a.jsonl",
+        [("E000001", "факт", "Сводка A", text_a)],
+        {"title": "Корпус", "uids": [uid(text_a)]},
+    )
+    b = create_tree_db(
+        tmp_path / "b.sqlite",
+        tmp_path / "b.jsonl",
+        [("E000001", "факт", "Сводка B", text_b)],
+        {"title": "Корпус", "uids": [uid(text_b)]},
+    )
+
+    with Store.open(a) as target, Store.open(b, readonly=True) as source:
+        merge_store_into(
+            target,
+            source,
+            FakeLLM(model="direct-model"),
+            leaf_cap=5,
+            max_depth=2,
+        )
+        assert target.check() == []
+        assert target.get_meta("leaf_cap") == "5"
+        assert target.get_meta("max_depth") == "2"
+        assert target.get_meta("llm_model") == "direct-model"
+        assert target.get_meta("kb_prompt_version") == KB_PROMPT_VERSION
+
+
+def test_add_journal_updates_meta_even_when_no_pending(tmp_path):
+    text_a = "Запись A для метаданных добавления"
+    db = build_tree_db(
+        tmp_path / "db.sqlite",
+        tmp_path / "a.jsonl",
+        [("E000001", "факт", "Сводка A", text_a)],
+    )
+    journal_b = write_journal_file(
+        tmp_path / "b.jsonl",
+        [("E000001", "факт", "Сводка B", "Запись B для метаданных")],
+    )
+
+    add_journal(
+        db,
+        journal_b,
+        FakeLLM(model="add-model"),
+        leaf_cap=9,
+        max_depth=5,
+        batch_size=7,
+    )
+    with Store.open(db) as store:
+        assert store.check() == []
+        assert store.get_meta("leaf_cap") == "9"
+        assert store.get_meta("max_depth") == "5"
+        assert store.get_meta("llm_model") == "add-model"
+        assert store.get_meta("kb_prompt_version") == KB_PROMPT_VERSION
+
+    # Re-adding the same journal is skipped (no pending records) but meta is
+    # still refreshed.
+    stats = add_journal(
+        db, journal_b, FakeLLM(model="skip-model"), leaf_cap=4, max_depth=1
+    )
+    assert stats.imported.skipped is True
+    assert stats.pending == 0
+    with Store.open(db) as store:
+        assert store.get_meta("leaf_cap") == "4"
+        assert store.get_meta("max_depth") == "1"
+        assert store.get_meta("llm_model") == "skip-model"
+        assert store.get_meta("kb_prompt_version") == KB_PROMPT_VERSION
+        assert store.check() == []
+
+
+def test_add_journal_empty_journal_raises_and_removes_journal_row(tmp_path):
+    text_a = "Запись A перед пустым журналом"
+    db = build_tree_db(
+        tmp_path / "db.sqlite",
+        tmp_path / "a.jsonl",
+        [("E000001", "факт", "Сводка A", text_a)],
+    )
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("\n   \n", encoding="utf-8")
+
+    with pytest.raises(StoreError) as exc_info:
+        add_journal(db, empty, FakeLLM())
+
+    assert "journal has no records" in str(exc_info.value)
+    assert str(empty) in str(exc_info.value)
+    with Store.open(db) as store:
+        assert store.check() == []
+        assert store.overview()["journals"] == 1
+        count = store.conn.execute(
+            "SELECT COUNT(*) FROM journals WHERE sha256 = ?",
+            (file_sha256(empty),),
+        ).fetchone()[0]
+        assert count == 0
+
+    # The row was removed, so retrying imports and raises again rather than
+    # being treated as an already imported skipped journal.
+    with pytest.raises(StoreError):
+        add_journal(db, empty, FakeLLM())

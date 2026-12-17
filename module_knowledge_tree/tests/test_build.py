@@ -548,6 +548,44 @@ def test_split_oversized_retry_then_success(tmp_path):
         store.close()
 
 
+def test_split_oversized_single_topic_falls_back_to_chunks_no_chain(tmp_path):
+    store, _root_id, topic_id, _uids = _prepared_parent(tmp_path, 12)
+    try:
+        single = {
+            "topics": [
+                {
+                    "title": "Одна тема",
+                    "summary": "Единственная",
+                    "keywords": ["a", "b", "c"],
+                }
+            ]
+        }
+        fake = FakeLLM(topics=[single, single])
+        stats = split_oversized(
+            store, fake, topic_id, leaf_cap=5, max_depth=4, batch_size=4
+        )
+
+        assert len(fake.topic_prompts) == 2  # one retry, then fallback
+        assert fake.assign_prompts == []
+        assert stats.fallback_splits == 1
+        assert stats.splits == 1
+        assert stats.nodes_created == 3
+        children = store.children(topic_id)
+        assert [child["title"] for child in children] == [
+            "Часть 1",
+            "Часть 2",
+            "Часть 3",
+        ]
+        for child in children:
+            assert child["dirty"] == 1
+            assert store.children(child["node_id"]) == []
+        assert store.node_records(topic_id) == []
+        assert store.overview()["max_depth"] == 2
+        assert store.check() == []
+    finally:
+        store.close()
+
+
 def test_split_oversized_deletes_empty_children(tmp_path):
     store, _root_id, topic_id, _uids = _prepared_parent(tmp_path, 10)
     try:
@@ -637,24 +675,77 @@ def test_build_tree_topics_fallback(tmp_path, store, bad_response):
     assert store.check() == []
 
 
+def test_build_tree_topics_single_topic_falls_back_to_obshee(tmp_path, store):
+    path = make_simple_journal(
+        tmp_path / "journal.jsonl", 4, unique_headings=True
+    )
+    import_journal(store, path)
+    single = {
+        "topics": [
+            {
+                "title": "Одна тема",
+                "summary": "Сводка",
+                "keywords": ["a", "b", "c"],
+            }
+        ]
+    }
+    fake = FakeLLM(topics=[single])
+    stats = build_tree(store, fake, leaf_cap=20, max_depth=4)
+
+    assert len(fake.topic_prompts) == 1  # top-level proposal is not retried
+    assert stats.topics == 1
+    assert stats.nodes_created == 2
+    assert stats.unresolved == 1
+    assert stats.fallback_splits == 0
+    root = store.top_nodes()[0]
+    topics = store.children(root["node_id"])
+    assert [topic["title"] for topic in topics] == ["Общее"]
+    assert len(store.node_records(topics[0]["node_id"])) == 4
+    assert store.overview()["unplaced"] == 0
+    assert store.check() == []
+
+
+def test_build_tree_topics_duplicate_normalized_titles_fall_back(
+    tmp_path, store
+):
+    path = make_simple_journal(
+        tmp_path / "journal.jsonl", 4, unique_headings=True
+    )
+    import_journal(store, path)
+    duplicate = {
+        "topics": [
+            {"title": "Тема A", "summary": "1", "keywords": ["a", "b", "c"]},
+            {"title": "§ 3. Тема A", "summary": "2", "keywords": ["d", "e", "f"]},
+            {"title": "Тема B", "summary": "3", "keywords": ["g", "h", "i"]},
+            {"title": "Тема C", "summary": "4", "keywords": ["j", "k", "l"]},
+            {"title": "Тема D", "summary": "5", "keywords": ["m", "n", "o"]},
+        ]
+    }
+    fake = FakeLLM(topics=[duplicate])
+    stats = build_tree(store, fake, leaf_cap=20, max_depth=4)
+
+    assert stats.topics == 1
+    assert stats.unresolved == 1
+    root = store.top_nodes()[0]
+    topics = store.children(root["node_id"])
+    assert [topic["title"] for topic in topics] == ["Общее"]
+    assert store.check() == []
+
+
 # --------------------------------------------------------------------------- #
 # Assignment retry / validation
 # --------------------------------------------------------------------------- #
 
 
-def _two_top_topics() -> dict:
+def _five_top_topics() -> dict:
     return {
         "topics": [
             {
-                "title": "Первая тема",
-                "summary": "Сводка 1",
-                "keywords": ["a", "b", "c"],
-            },
-            {
-                "title": "Вторая тема",
-                "summary": "Сводка 2",
-                "keywords": ["d", "e", "f"],
-            },
+                "title": f"Тема {index}",
+                "summary": f"Сводка {index}",
+                "keywords": [f"ключ{index}", "наука", "знание"],
+            }
+            for index in range(1, 6)
         ]
     }
 
@@ -680,18 +771,20 @@ def test_build_tree_assignment_retry_missing_unknown_duplicate(tmp_path, store):
         }
 
     fake = FakeLLM(
-        topics=[_two_top_topics()],
+        topics=[_five_top_topics()],
         assignments=[LLMParseError("invalid"), second_attempt],
     )
     stats = build_tree(store, fake, leaf_cap=20, max_depth=2)
 
-    assert stats.topics == 2
+    assert stats.topics == 5
     assert stats.unresolved == 2  # unknown topic + missing assignment
-    assert stats.nodes_created == 3
+    assert stats.nodes_created == 6
     assert len(fake.assign_prompts) == 2  # one retry
 
     root = store.top_nodes()[0]
-    first, second = store.children(root["node_id"])
+    children = store.children(root["node_id"])
+    assert len(children) == 5
+    first, second = children[0], children[1]
 
     assert store.record_node(uids[0])["node_id"] == second["node_id"]
     assert store.record_node(uids[1])["node_id"] == first["node_id"]
@@ -707,7 +800,7 @@ def test_build_tree_assignment_invalid_twice_falls_back_to_first(tmp_path, store
     )
     import_journal(store, path)
     fake = FakeLLM(
-        topics=[_two_top_topics()],
+        topics=[_five_top_topics()],
         assignments=[LLMParseError("bad"), {"assignments": "nope"}],
     )
     stats = build_tree(store, fake, leaf_cap=20, max_depth=2)
@@ -715,11 +808,86 @@ def test_build_tree_assignment_invalid_twice_falls_back_to_first(tmp_path, store
     assert len(fake.assign_prompts) == 2
     assert stats.unresolved == 3
     root = store.top_nodes()[0]
-    first, second = store.children(root["node_id"])
+    children = store.children(root["node_id"])
+    assert len(children) == 5
+    first, second = children[0], children[1]
     assert len(store.node_records(first["node_id"])) == 3
     assert store.node_records(second["node_id"]) == []
     # Empty children are only removed by splitting; at top level all proposed
     # topics stay as nodes.
+    assert store.overview()["unplaced"] == 0
+    assert store.check() == []
+
+
+def test_build_tree_assignment_semantic_invalid_retried_then_valid(
+    tmp_path, store
+):
+    path = make_simple_journal(
+        tmp_path / "journal.jsonl", 4, unique_headings=True
+    )
+    import_journal(store, path)
+
+    def partial_invalid(user: str) -> dict:
+        topic_ids = parse_id_list(user, "Все id тем:")
+        item_ids = parse_id_list(user, "Все id элементов:")
+        return {
+            "assignments": [
+                {"id": item_ids[0], "topic": topic_ids[1]},
+                {"id": item_ids[1], "topic": "99999"},  # unknown topic
+                {"id": item_ids[2], "topic": topic_ids[0]},
+                {"id": item_ids[2], "topic": topic_ids[1]},  # duplicate
+                # item_ids[3] missing
+            ]
+        }
+
+    fake = FakeLLM(
+        topics=[_five_top_topics()],
+        assignments=[partial_invalid],  # second call uses default_assign
+    )
+    stats = build_tree(store, fake, leaf_cap=20, max_depth=2)
+
+    assert len(fake.assign_prompts) == 2  # semantic invalidity retried
+    assert stats.topics == 5
+    assert stats.unresolved == 0
+    assert store.overview()["unplaced"] == 0
+    assert store.check() == []
+
+
+def test_build_tree_assignment_second_invalid_accepts_valid_subset(
+    tmp_path, store
+):
+    path = make_simple_journal(
+        tmp_path / "journal.jsonl", 4, unique_headings=True
+    )
+    import_journal(store, path)
+    uids = [record["uid"] for record in store.iter_records()]
+
+    def partial(user: str) -> dict:
+        topic_ids = parse_id_list(user, "Все id тем:")
+        return {
+            "assignments": [
+                {"id": "U000001", "topic": topic_ids[1]},
+                {"id": "U000002", "topic": "99999"},  # unknown topic
+                {"id": "U000003", "topic": topic_ids[1]},
+                {"id": "U000003", "topic": topic_ids[0]},  # first wins
+                # U000004 missing
+            ]
+        }
+
+    fake = FakeLLM(
+        topics=[_five_top_topics()],
+        assignments=[partial, partial],
+    )
+    stats = build_tree(store, fake, leaf_cap=20, max_depth=2)
+
+    assert len(fake.assign_prompts) == 2
+    assert stats.unresolved == 2
+    root = store.top_nodes()[0]
+    first, second = store.children(root["node_id"])[:2]
+    assert store.record_node(uids[0])["node_id"] == second["node_id"]
+    assert store.record_node(uids[1])["node_id"] == first["node_id"]
+    assert store.record_node(uids[2])["node_id"] == second["node_id"]
+    assert store.record_node(uids[3])["node_id"] == first["node_id"]
     assert store.overview()["unplaced"] == 0
     assert store.check() == []
 
@@ -1043,7 +1211,7 @@ def test_build_database_empty_records_removes_file(tmp_path, mode):
     assert not Path(str(db_path) + "-shm").exists()
 
 
-def test_build_database_closes_store_on_llm_error(tmp_path):
+def test_build_database_error_cleans_tmp_and_leaves_no_target(tmp_path):
     journal = write_journal(tmp_path / "j.jsonl", [record_line(1)])
     db_path = tmp_path / "kb.sqlite"
     fake = FakeLLM(topics=[LLMUnavailable("server is down")])
@@ -1051,15 +1219,66 @@ def test_build_database_closes_store_on_llm_error(tmp_path):
     with pytest.raises(LLMUnavailable):
         build_database(db_path, [journal], fake)
 
-    # The database file exists (root was created) and the store was closed:
-    # it can be reopened and the file can be removed even on Windows.
-    assert db_path.exists()
-    with Store.open(db_path) as opened:
-        top = opened.top_nodes()
-        assert len(top) == 1
-        assert top[0]["title"] == "Корпус"
-    db_path.unlink()
+    # The failed build is cleaned up completely: no target, no tmp and no
+    # WAL/SHM leftovers, and the store was closed (otherwise unlink on
+    # Windows would have failed).
     assert not db_path.exists()
+    assert not Path(str(db_path) + "-wal").exists()
+    assert not Path(str(db_path) + "-shm").exists()
+    leftovers = [
+        p.name
+        for p in tmp_path.iterdir()
+        if p.name != "j.jsonl"
+    ]
+    assert leftovers == []
+
+
+def test_build_database_error_mid_build_preserves_existing_target(tmp_path):
+    j1 = write_journal(tmp_path / "j1.jsonl", [record_line(1)])
+    j2 = write_journal(tmp_path / "j2.jsonl", [record_line(2)])
+    db_path = tmp_path / "kb.sqlite"
+    build_database(db_path, [j1], FakeLLM(), leaf_cap=10, max_depth=3)
+    old_bytes = db_path.read_bytes()
+    fake = FakeLLM(topics=[LLMUnavailable("server is down")])
+
+    with pytest.raises(LLMUnavailable):
+        build_database(
+            db_path, [j2], fake, overwrite=True, leaf_cap=10, max_depth=3
+        )
+
+    assert db_path.read_bytes() == old_bytes
+    with Store.open(db_path) as opened:
+        assert opened.overview()["records"] == 1
+        assert opened.check() == []
+    assert not [
+        p for p in tmp_path.iterdir()
+        if p.name.endswith(".tmp") or ".tmp-" in p.name
+    ]
+
+
+def test_build_database_overwrite_missing_journal_preserves_old_db(tmp_path):
+    j1 = write_journal(tmp_path / "j1.jsonl", [record_line(1)])
+    db_path = tmp_path / "kb.sqlite"
+    build_database(db_path, [j1], FakeLLM(), leaf_cap=10, max_depth=3)
+    old_bytes = db_path.read_bytes()
+    missing = tmp_path / "missing.jsonl"
+
+    with pytest.raises(FileNotFoundError) as exc_info:
+        build_database(
+            db_path, [missing], FakeLLM(), overwrite=True,
+            leaf_cap=10, max_depth=3,
+        )
+
+    assert str(missing) in str(exc_info.value)
+    assert db_path.read_bytes() == old_bytes
+    with Store.open(db_path) as opened:
+        assert opened.overview()["records"] == 1
+        assert opened.check() == []
+    assert not [
+        p for p in tmp_path.iterdir()
+        if p.name.endswith(".tmp") or ".tmp-" in p.name
+        or p.name.startswith(".")
+    ]
 
 
 def test_build_database_idempotent_rebuild_with_overwrite(tmp_path):
