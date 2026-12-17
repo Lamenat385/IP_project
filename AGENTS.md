@@ -6,11 +6,12 @@ Single git repo at the root; each module is self-contained with its own
 `requirements.txt`, `source/`, and (locally) `.venv/`. There is **no** root
 virtualenv, test suite, linter, formatter, or CI. Do not invent commands.
 
-- `module_searcher/` — implemented: DuckDuckGo search + Ollama relevance filter +
-  PDF download/scan detection. Entrypoint `run.py`.
+- `module_searcher/` — implemented: DuckDuckGo search + llama.cpp relevance filter
+  (OpenAI-compatible HTTP) + PDF download/scan detection. Entrypoint `run.py`.
 - `module_pdf2md/` — implemented: PDF → one cleaned `.md`/`.txt` (`docconvert`).
 - `module_database_maker/` — implemented: extracted textbook text → append-only
-  `journal.jsonl` of atomic records via local Ollama `qwen3.5:4b`. Entrypoints
+  `journal.jsonl` of atomic records via a local llama.cpp server
+  (OpenAI-compatible HTTP API at `http://127.0.0.1:8080`). Entrypoints
   `run.py` and `review.py`.
 - `module_learning/`, `module_tools/`, `module_web/`, `module_bench/` — stubs
   (only `source/__init__.py` + empty `requirements.txt`).
@@ -58,10 +59,11 @@ pip install -e .                # editable; package lives under source/
 
 ## module_searcher
 
-Requires a local Ollama model before running:
-`ollama create x-gguf -f Modelfile`. `themes.txt` is currently empty, so a run
-does nothing until it is filled (one topic per line). See root `README.md` for
-the full flag table.
+Requires a running llama.cpp server with an OpenAI-compatible API:
+`llama-server -m model.gguf --port 8080` (defaults to `http://127.0.0.1:8080`,
+model id is read from `GET /v1/models`). `themes.txt` is currently empty, so a
+run does nothing until it is filled (one topic per line). See root `README.md`
+for the full flag table.
 
 ## module_database_maker
 
@@ -70,11 +72,10 @@ installed — `tests/conftest.py` adds the module root to `sys.path`).
 
 ```powershell
 python -m venv .venv; .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-ollama pull qwen3.5:4b          # without it run.py exits 2
+pip install -r requirements.txt   # stdlib at runtime, pytest for tests
 python run.py --dry-run --input data/input
-python run.py --input data/input --limit 3
-python review.py --per-label 2  # manual quality sample, no Ollama
+python run.py --input data/input --limit 3   # needs llama-server on :8080
+python review.py --per-label 2  # manual quality sample, no model calls
 ```
 
 - `CONTRACT.md` is the frozen spec; `source/schema.py` is the shared vocabulary
@@ -89,4 +90,4 @@ python review.py --per-label 2  # manual quality sample, no Ollama
   `blocks_sha256` and the sizing/grounding options; `--force` backs up
   `journal.jsonl`/`state.json` and restarts.
 - Tests: `pip install -r requirements-dev.txt`, then `python -m pytest -q`
-  (no network, no Ollama).
+  (no network, no model server).

@@ -28,14 +28,13 @@ IP_project/
 │
 ├── module_searcher/            # РЕАЛИЗОВАН: поиск + отбор + скачивание PDF
 │   ├── run.py                  # точка входа
-│   ├── Modelfile               # описание Ollama-модели (FROM ./X.gguf)
 │   ├── requirements.txt
 │   ├── themes.txt              # список тем (по строке на тему), сейчас пуст
 │   ├── source/
 │   │   ├── config.py           # Config + parse_args (все параметры CLI)
 │   │   ├── pipeline.py         # оркестрация: темы → батчи → отбор → загрузка → проверка
 │   │   ├── search.py           # поиск через DuckDuckGo (ddgs), фильтр *.pdf
-│   │   ├── relevance.py        # отбор релевантных через локальную модель Ollama
+│   │   ├── relevance.py        # отбор релевантных через llama.cpp сервер (HTTP)
 │   │   ├── downloader.py       # скачивание с проверкой %PDF-магии и лимитом размера
 │   │   ├── scan_detect.py      # определение сканов через PyMuPDF
 │   │   └── logging_setup.py    # текстовый лог + события в JSONL
@@ -56,14 +55,13 @@ IP_project/
 │
 ├── module_learning/            # ЗАГОТОВКА (только source/__init__.py)
 │   ├── requirements.txt        # пуст
-│   ├── source/__init__.py
-│   └── Qwen3.8-27B-UD-Q4_K_M.gguf   # ~16 ГБ, локальная модель, в git НЕ хранится
+│   └── source/__init__.py
 │
 ├── module_database_maker/      # РЕАЛИЗОВАН: текст → журнал атомарных записей (JSONL)
 │   ├── run.py                  # точка входа: блоки → окно → модель → журнал
 │   ├── review.py               # ручная выборка записей по меткам (TASK 53)
 │   ├── CONTRACT.md             # зафиксированная спецификация форматов
-│   ├── requirements.txt        # ollama
+│   ├── requirements.txt        # рантайм — только stdlib
 │   └── source/                 # config, blocks, prompts, model, validation, journal, pipeline
 ├── module_tools/               # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
 ├── module_web/                 # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
@@ -79,9 +77,9 @@ IP_project/
 ## module_searcher — поиск и загрузка PDF
 
 Конвейер: для каждой темы из `themes.txt` выполняет поиск DuckDuckGo по запросу
-`<тема> filetype:pdf`, отбирает релевантные документы локальной LLM через Ollama,
-скачивает их и проверяет на «сканы» (изображения без текстового слоя), удаляя
-сканы из папки загрузок.
+`<тема> filetype:pdf`, отбирает релевантные документы локальной LLM через
+llama.cpp сервер, скачивает их и проверяет на «сканы» (изображения без
+текстового слоя), удаляя сканы из папки загрузок.
 
 Поток данных (`source/pipeline.py`):
 
@@ -92,7 +90,7 @@ themes.txt
 для каждой темы:
    ├─ search.collect_batch()     DDGS-поиск, батчи, дедупликация URL, пагинация
    ├─ для каждого кандидата:
-   │     relevance.check()       модель Ollama → YES/NO
+   │     relevance.check()       llama.cpp сервер → YES/NO
    │     downloader.download()   потоковая загрузка, проверка %PDF, лимит размера
    └─ batch_delay                случайная пауза между батчами
    │
@@ -110,8 +108,8 @@ verify_downloads()
 | Файлы | `--themes-file` | `themes.txt` | список тем, по строке на тему (`#` — комментарий) |
 | | `--download-dir` | `downloads/` | куда складывать PDF |
 | | `--log-dir` | `logs/` | логи и события |
-| Модель | `--model` | `x-gguf` | имя модели в Ollama |
-| | `--ollama-host` | `http://127.0.0.1:11434` | адрес Ollama |
+| Модель | `--model` | из `/v1/models` | id модели; пусто — взять ту, что загружена в llama.cpp сервере |
+| | `--llm-url` | `http://127.0.0.1:8080` | адрес llama.cpp сервера |
 | Поиск | `--region` | `ru-ru` | регион DuckDuckGo |
 | | `--safesearch` | `moderate` | `on` / `moderate` / `off` |
 | | `--batch-min` / `--batch-max` | 15 / 35 | размер батча кандидатов |
@@ -145,14 +143,14 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# создать модель в Ollama из Modelfile (FROM ./X.gguf, temperature 0, num_ctx 8192)
-ollama create x-gguf -f Modelfile
+# запустить llama.cpp сервер с OpenAI-совместимым API (модель любая, одна на сервер)
+llama-server -m model.gguf --port 8080
 
 # заполнить themes.txt темами (по строке) и запустить
 python run.py
 ```
 
-Зависимости: `ddgs`, `requests`, `ollama`, `PyMuPDF`.
+Зависимости: `ddgs`, `requests`, `PyMuPDF`.
 
 Проверка сканов основана на: числе извлекаемых символов на страницу и доле
 площади страницы, занятой изображениями (через `pymupdf`). Если текстового слоя
@@ -187,14 +185,15 @@ pip install -e .
 Превращает папку с текстом учебников (`.md`/`.txt` от `module_pdf2md`) в
 `journal.jsonl` — машиночитаемый журнал атомарных записей с метками
 `факт` / `закон` / `умение` (числовое знание — тоже `факт`). Блоки
-нарезаются примерно по 1000 токенов, локальная модель `qwen3.5:4b` получает
-окно из пяти блоков и извлекает знания только из центрального; ответ
+нарезаются примерно по 1000 токенов, локальная LLM на llama.cpp сервере
+получает окно из пяти блоков и извлекает знания только из центрального; ответ
 валидируется и при необходимости починяется один раз.
 
 ```powershell
 cd module_database_maker
 pip install -r requirements.txt
-ollama pull qwen3.5:4b
+# нужен запущенный llama.cpp сервер с OpenAI-совместимым API на 127.0.0.1:8080
+llama-server -m model.gguf --port 8080
 python run.py --input data/input
 ```
 
@@ -208,8 +207,7 @@ python run.py --input data/input
 Следующие модули сейчас содержат только пустой пакет `source/__init__.py` и
 пустой `requirements.txt` — реализация ещё не начата:
 
-- `module_learning/` — обучение/работа с моделью (рядом лежит локальная
-  `Qwen3.8-27B-UD-Q4_K_M.gguf`, ~16 ГБ);
+- `module_learning/` — обучение/работа с моделью;
 - `module_tools/` — инструменты обращения LLM к графу конспекта;
 - `module_web/` — веб-интерфейс;
 - `module_bench/` — бенчмарки/сравнение моделей.
