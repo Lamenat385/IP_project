@@ -129,7 +129,7 @@ llama.cpp сервер (OpenAI-совместимый HTTP API) с одной з
 
 ```json
 {"version": 1, "run_id": "20261201_120000", "model": "<model id from /v1/models>",
- "prompt_version": "3", "input_sha256": "…", "blocks_sha256": "…",
+ "prompt_version": "6", "input_sha256": "…", "blocks_sha256": "…",
  "options": {"target_tokens": 1000, "window": 2, "chars_per_token": 3.3,
              "grounding_min": 0.3, "verify_grounding": true},
  "last_block_id": "B000042", "next_index": 43, "processed": 43,
@@ -440,7 +440,7 @@ class Extractor:
   `usage.prompt_tokens` / `usage.completion_tokens`.
 - До `cfg.retries + 1` попыток на транспортные ошибки и `ModelParseError`;
   каждая попытка — событие `model_call`/`model_error`/`model_parse_error`.
-- `parse_response`: снять ` thinking…`, ```json-обёртки, перебрать **все**
+- `parse_response`: снять `<think>…</think>`, ```json-обёртки, перебрать **все**
   кандидаты JSON в ответе; принять первый, который целиком разбирается в
   `{"records": [...]}` или список; битый кандидат не прерывает перебор, а
   запоминается как причина финального `ModelParseError`. Каждый элемент →

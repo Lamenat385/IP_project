@@ -72,7 +72,7 @@ installed — `tests/conftest.py` adds the module root to `sys.path`).
 
 ```powershell
 python -m venv .venv; .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt   # stdlib at runtime, pytest for tests
+pip install -r requirements-dev.txt   # runtime is stdlib-only; pytest for tests
 python run.py --dry-run --input data/input
 python run.py --input data/input --limit 3   # needs llama-server on :8080
 python review.py --per-label 2  # manual quality sample, no model calls

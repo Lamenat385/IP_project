@@ -244,7 +244,7 @@ def test_system_prompt_requires_complete_numeric_facts():
 
 
 def test_system_prompt_treats_definitions_as_facts():
-    """The 4B model tagged definitions with «называется» as laws (v5 run).
+    """A small local model tagged definitions with «называется» as laws (v5 run).
 
     The prompt must say that introducing a term stays a fact, even when the
     sentence is phrased as "if …, then it is called …".
@@ -291,7 +291,7 @@ def test_system_prompt_separates_fact_and_law():
 
 
 def test_system_prompt_defaults_to_fact_when_in_doubt():
-    """A 4B model over-assigns ``закон`` to any weighty-sounding sentence.
+    """A small model over-assigns ``закон`` to any weighty-sounding sentence.
 
     The documented tie-break is therefore "condition + consequence in the
     record, otherwise ``факт``", plus an explicit default to ``факт``.
