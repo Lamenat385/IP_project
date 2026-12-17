@@ -173,6 +173,9 @@ class Store:
         # новый журнал или сброс недописанного: удаляет его occurrences, status='importing'
     def finish_journal(self, journal_id: int, *, records_total: int,
                        records_new: int, records_dup: int) -> None
+    def discard_journal(self, journal_id: int) -> int
+        # откат импорта: удалить occurrences журнала, строку journals и записи
+        # без occurrences (вместе с records_fts); вернуть число удалённых записей
     def insert_record_if_new(self, uid: str, label: str, summary: str, text: str) -> bool
     def insert_occurrence(self, journal_id: int, source_id: str, uid: str, *,
                           block_id: str = "", doc: str = "", heading_path: Sequence[str] = (),
@@ -225,11 +228,15 @@ class Store:
 ```
 
 `find_*`: содержимое запроса разбивается на слова (`[0-9A-Za-zА-Яа-яЁё]+`,
-длина >= 2), каждое превращается в FTS-токен `слово*`, соединение ` OR `.
-Пустой запрос → `[]`. При ошибке синтаксиса FTS — `[]`, не исключение.
+длина >= 2), каждое превращается в FTS-токен `"слово"*` (в кавычках, чтобы
+слова `AND`/`OR`/`NOT` искались как слова, а не как операторы), соединение
+` OR `. Пустой запрос → `[]`. При ошибке синтаксиса FTS — `[]`, прочие ошибки
+БД пробрасываются. `nodes_fts` хранит `rowid = node_id`, поэтому
+обновление/удаление узла не сканирует всю FTS-таблицу.
 
 `check()` проверяет: меньше/больше одного корня; `path`/`depth` совпадают с
-родителем; битые ссылки; записи в несуществующих узлах; FTS-строки
+родителем; битые ссылки; записи в несуществующих узлах; записи без
+`occurrences` (и не привязанные к узлу) — «призраки» упавшего импорта; FTS-строки
 соответствуют таблицам; дубли привязок (по схеме невозможны). Unplaced записи
 — не нарушение, а состояние (видны в `overview()["unplaced"]`).
 
@@ -253,12 +260,19 @@ def import_journal(store: Store, path: Path | str, *, batch_size: int = 500,
 
 - Читает JSONL потоково; пустые строки пропускает. Ошибка в строке →
   `ValueError(f"line {n}: ...")` (неизвестная метка, нет обязательного поля,
-  битый JSON). Допустимые значения по умолчанию: `block_id=""`, `run_id=""`,
-  `prompt_version=""`, `created_at=""`, `position` отсутствует → пустые поля.
+  битый JSON, дубль `source_id` внутри журнала). Допустимые значения по
+  умолчанию: `block_id=""`, `run_id=""`, `prompt_version=""`, `created_at=""`,
+  `position` отсутствует → пустые поля.
 - Если журнал с таким sha уже в статусе `done` → вернуть `skipped=True` с его
   счётчиками и ничего не менять.
 - Иначе `begin_journal` (недописанный сбросится) → строки: uid, запись,
   occurrence; коммиты батчами; в конце `finish_journal(...)`.
+- Любая ошибка после `begin_journal` откатывает журнал целиком:
+  `store.discard_journal(journal_id)` удаляет его occurrences, строку `journals`
+  и записи, у которых не осталось ни одного occurrence, — «призраков» не
+  остаётся; записи других журналов не затрагиваются.
+- Пустой файл (нет непустых строк) импортируется как 0 записей с записью
+  `journals` в статусе `done`; пустоту журнала обрабатывают `build`/`add`.
 - `records_total` — строк журнала; `records_new` — сколько uid вставлено
   в `records` впервые (за всё время импорта); `records_dup` = total − new.
 - `progress` вызывается после каждого батча с числом обработанных строк.
@@ -392,26 +406,32 @@ def build_database(db_path: Path | str, journal_paths: Sequence[Path | str], llm
 
 Алгоритмы:
 
-- `build_database`: существующий файл без `overwrite` → `StoreError`; с
-  `overwrite` — удалить файл (и `-wal`/`-shm`) и создать заново. Создать
-  store, записать meta (`schema_version`, `created_at`, `kb_prompt_version`,
-  `leaf_cap`, `max_depth`), импортировать все журналы, обернуть `llm` в
-  `CachedLLM(llm, store.cache_get, store.cache_put)`, вызвать `build_tree`,
-  записать `llm_model`, вернуть `BuildResult`. Если записей нет — `StoreError`
-  (файл при этом закрыть; CLI удалит/сообщит).
+- `build_database`: пути журналов проверяются до любых действий (нет файла →
+  `FileNotFoundError`). Существующий файл без `overwrite` → `StoreError`.
+  Сборка идёт во временный файл в каталоге цели (meta: `schema_version`,
+  `created_at`, `kb_prompt_version`, `leaf_cap`, `max_depth`; импорт всех
+  журналов; `CachedLLM(llm, store.cache_get, store.cache_put)`; `build_tree`;
+  `llm_model`); на успехе временный файл атомарно заменяет целевой
+  (`os.replace`). При любой ошибке временный файл (и его `-wal`/`-shm`)
+  удаляется, существующая цель (в т.ч. при `overwrite`) остаётся нетронутой.
+  Если записей нет — `StoreError` после очистки. Возвращает `BuildResult`.
 - `build_tree`: требует, чтобы `store.top_nodes()` был пуст (иначе
   `StoreError`). Записи — `store.unplaced_records()`; если пусто → пустой
   `BuildStats`. Создаёт корень `title="Корпус"` (depth 0), затем:
   1. `samples` — стратифицированная выборка до 60 сводок; `propose_topics_prompt`
      (`min=5`, `max=15`, `context` про весь корпус) → создать детей корня
-     (depth 1). Ответ невалиден/`LLMParseError`/`LLMError` (но не
-     `LLMUnavailable`!) → фолбэк: одна тема `Общее` (флаг `fallback_splits` не
-     обязателен, `unresolved += 1`).
+     (depth 1). Ответ валиден, только если тем от `min_topics` до `max_topics`
+     и их `normalize_title` уникальны; иначе он считается невалидным
+     (`LLMParseError`/`LLMError`, но не `LLMUnavailable`!) → фолбэк: одна тема
+     `Общее` (`unresolved += 1`).
   2. `units = make_units(records)`; батчами по `batch_size` назначить юниты
      темам (`assign_prompt`, элементы: id=unit_id, text=`heading` + `" | "` +
-     joined samples, обрезать ~500 символов). Для каждого батча: невалидный
-     ответ → 1 повтор; после этого непокрытые/неизвестная тема → первая тема,
-     `unresolved += 1`. Все записи юнита привязать к его теме (`attach_records`).
+     joined samples, обрезать ~500 символов). Назначение валидно, только если
+     перечислены все `id` батча ровно один раз и все темы из предложенных;
+     невалидный ответ (структурно или по смыслу) → 1 повтор; после этого
+     валидное подмножество сохраняется, непокрытые/с неизвестной темой →
+     первая тема, `unresolved += 1`. Все записи юнита привязать к его теме
+     (`attach_records`).
   3. Для каждой темы: `split_oversized(store, llm, node_id, ...)`.
   4. `refresh_dirty(store, llm)`; `BuildStats` заполнить.
 - `split_oversized`: пока у узла прямых записей > `leaf_cap` и
@@ -481,14 +501,16 @@ def add_journal(db_path, journal_path, llm: LLM, *, leaf_cap: int = DEFAULT_LEAF
      переназначенным `journal_id` (счётчик `occurrences_added`).
   2. **Деревья**: если в `target` нет узлов — скопировать всё дерево `source`
      (новые id, `nodes_added`, `records_merged`), затем раздробить
-     разросшиеся узлы; вернуть статистику. Если в `source` нет узлов — только
-     данные. Иначе слить верхние узлы: для каждого верхнего узла `source`
-     найти соответствующий верхний узел `target` (сопоставление ниже) или
-     скопировать поддерево под виртуальный корень (сделать верхним узлом).
-     Для сопоставленной пары (a,b): записи `b` привязать к `a` только если
-     uid ещё не привязан в `target` (иначе оставить как в `target`,
-     `records_existing` не трогать); затем рекурсивно сопоставить детей `a` и
-     `b`.
+     разросшиеся скопированные узлы; вернуть статистику. Если в `source` нет
+     узлов — только данные. Иначе слить верхние узлы: для каждого верхнего
+     узла `source` найти соответствующий верхний узел `target` (сопоставление
+     ниже). **Корень всегда один**: если у `target` и `source` ровно по одному
+     верхнему узлу, они считаются парой (даже при разных названиях — остаётся
+     заголовок `target`); несовпавший верхний узел `source` переносится
+     ребёнком корня `target`, а не вторым корнем. Для сопоставленной пары
+     (a,b): записи `b` привязать к `a` только если uid ещё не привязан в
+     `target` (иначе оставить как в `target`, `records_existing` не трогать);
+     затем рекурсивно сопоставить детей `a` и `b`.
   3. **Сопоставление узлов** `match_nodes(a_nodes, b_nodes, llm)`:
      - нормализованные `title` совпали (`normalize_title`) → пара без LLM
        (каждый узел используется один раз);
@@ -500,19 +522,25 @@ def add_journal(db_path, journal_path, llm: LLM, *, leaf_cap: int = DEFAULT_LEAF
      узел с теми же title/summary/keywords (dirty как в source), привязать
      записи `b` (кроме уже привязанных в `target`), рекурсивно детей.
   5. После слияния — `split_oversized` для затронутых узлов (сопоставленные
-     узлы, где появились записи, и родители скопированных), затем
+     узлы, где появились записи, и корни скопированных поддеревьев), затем
      `refresh_dirty`; агрегировать `splits/fallback_splits/refreshed`.
      Всё дерево-слияние выполнять в одной транзакции `target` (данные можно
-     коммитить батчами до него).
+     коммитить батчами до него). В `meta` результата обновляются `leaf_cap`,
+     `max_depth`, `kb_prompt_version`, `llm_model`.
 - `merge_databases`: `out` не должен совпадать с `a`/`b`; существующий `out`
   без `overwrite` → `StoreError`. Создать временный файл в каталоге `out`,
-  скопировать туда `a` (`shutil.copy2` + `-wal`/`-shm` не нужны: файлы
-  закрыты), открыть `target` и `source` (B, readonly), обернуть `llm` в
-  `CachedLLM(llm, target.cache_get, target.cache_put)`, вызвать
-  `merge_store_into`, закрыть, атомарно `os.replace(tmp, out)`. При ошибке
-  удалить tmp. Статистика/сообщения — как в `merge_store_into`.
+  скопировать туда `a` вместе с `a-wal`/`a-shm` (если есть — чтобы не
+  потерять незачекпойнченный WAL), открыть `target` и `source` (B, readonly),
+  обернуть `llm` в `CachedLLM(llm, target.cache_get, target.cache_put)`,
+  вызвать `merge_store_into`, закрыть и атомарно `os.replace(tmp, out)`
+  (старый `out` не удаляется заранее; при ошибке он остаётся целым, временный
+  файл удаляется). Старые `out-wal`/`out-shm` убираются только после
+  успешной замены. Статистика/сообщения — как в `merge_store_into`.
 - `add_journal`:
   1. `store = Store.open(db_path)`; `imported = import_journal(store, journal_path)`.
+     Если `imported.records_total == 0` и импорт не пропущен → строка журнала
+     удаляется, поднимается `StoreError("journal has no records: ...")` (CLI
+     выходит с кодом 2).
   2. `pending = store.unplaced_records()`; если пусто → `AddStats(imported, 0, None)`.
   3. Если в `store` нет дерева (`top_nodes()` пуст) — построить дерево прямо в
      `store`: `build_tree(store, CachedLLM(llm, store.cache_get, store.cache_put), ...)`;
@@ -526,6 +554,8 @@ def add_journal(db_path, journal_path, llm: LLM, *, leaf_cap: int = DEFAULT_LEAF
      Вернуть `AddStats(imported, len(pending), merge_stats)`.
   5. Повторный `add` того же журнала: `imported.skipped=True`, `pending` пуст →
      ничего не меняется.
+  6. После успешного `add` в `meta` основной БД обновляются `leaf_cap`,
+     `max_depth`, `kb_prompt_version`, `llm_model`.
 
 ### `source/kb/cli.py` и `kb.py`
 
@@ -552,8 +582,14 @@ LLM/caps флаги: `--llm-url` (default `http://127.0.0.1:8080`), `--model`
 
 - `cli.py` импортирует `LLM` как `from .llm import LLM`; конструктор
   `LLM(base_url=..., model=..., timeout=..., max_tokens=...)`. Команды
-  `build/add/merge` вызывают `LLM.ensure_model()` до работы; `LLMUnavailable` →
-  сообщение в stderr и код 2.
+  `build/add/merge` сначала проверяют наличие входных файлов (журналов, `--db`
+  для `add`, `--a`/`--b` для `merge`), и только потом создают LLM и вызывают
+  `LLM.ensure_model()` — отсутствующий файл не маскируется ошибкой
+  «модель недоступна». `LLMUnavailable` → сообщение в stderr и код 2.
+- `find --label`: `Store.find_nodes` фильтра по метке не имеет, поэтому при
+  `--label` узлы запрашиваются с запасом (`max(limit*5, 50)`), фильтруются по
+  `labels_count` поддерева и обрезаются до `limit`; записи фильтрует
+  `find_records(label=...)`.
 - Коды выхода: `0` — успех; `2` — отказ/неверные аргументы/нет файла/
   модель недоступна/пустой журнал; `1` — прочие ошибки; `130` — Ctrl+C.
   Ошибки печатать в stderr как `error: ...`, без трейсбека.
