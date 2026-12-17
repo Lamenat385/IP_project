@@ -211,7 +211,7 @@ def import_journal(
                 inserted = store.insert_record_if_new(
                     uid, parsed["label"], parsed["summary"], parsed["text"]
                 )
-                store.insert_occurrence(
+                occurrence_inserted = store.insert_occurrence(
                     journal_id,
                     parsed["source_id"],
                     uid,
@@ -226,6 +226,13 @@ def import_journal(
                     prompt_version=parsed["prompt_version"],
                     created_at=parsed["created_at"],
                 )
+                # begin_journal cleared this journal's occurrences, so a
+                # conflict can only be a duplicate source_id inside the file.
+                if not occurrence_inserted:
+                    raise _line_error(
+                        int(parsed["_line_no"]),
+                        f"duplicate id {parsed['source_id']!r}",
+                    )
                 records_total += 1
                 if inserted:
                     records_new += 1
@@ -233,31 +240,37 @@ def import_journal(
         if progress is not None:
             progress(records_total)
 
-    with open(path, "r", encoding="utf-8") as handle:
-        line_no = 0
-        for raw_line in handle:
-            line_no += 1
-            if not raw_line.strip():
-                continue
-            batch.append(_parse_record(raw_line, line_no))
-            if len(batch) >= batch_size:
-                _flush_batch()
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            line_no = 0
+            for raw_line in handle:
+                line_no += 1
+                if not raw_line.strip():
+                    continue
+                parsed = _parse_record(raw_line, line_no)
+                parsed["_line_no"] = line_no
+                batch.append(parsed)
+                if len(batch) >= batch_size:
+                    _flush_batch()
 
-    _flush_batch()
+        _flush_batch()
 
-    records_dup = records_total - records_new
-    store.finish_journal(
-        journal_id,
-        records_total=records_total,
-        records_new=records_new,
-        records_dup=records_dup,
-    )
-    return ImportResult(
-        journal_id=journal_id,
-        sha256=sha256,
-        path=path_str,
-        skipped=False,
-        records_total=records_total,
-        records_new=records_new,
-        records_dup=records_dup,
-    )
+        records_dup = records_total - records_new
+        store.finish_journal(
+            journal_id,
+            records_total=records_total,
+            records_new=records_new,
+            records_dup=records_dup,
+        )
+        return ImportResult(
+            journal_id=journal_id,
+            sha256=sha256,
+            path=path_str,
+            skipped=False,
+            records_total=records_total,
+            records_new=records_new,
+            records_dup=records_dup,
+        )
+    except BaseException:
+        store.discard_journal(journal_id)
+        raise

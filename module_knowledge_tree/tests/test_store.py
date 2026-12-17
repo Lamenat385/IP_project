@@ -159,6 +159,45 @@ def test_journal_lifecycle_and_reset(store):
     assert store.occurrences(uid) == []
 
 
+def test_discard_journal_removes_journal_and_orphans_only(store):
+    jid1 = add_journal(store, "sha-1", "a.jsonl")
+    uid_shared, _, _ = add_record(store, jid1, "E1", "Общая запись")
+    uid_keep, _, _ = add_record(store, jid1, "E2", "Только первый")
+    store.finish_journal(jid1, records_total=2, records_new=2, records_dup=0)
+
+    jid2 = add_journal(store, "sha-2", "b.jsonl")
+    uid_again, inserted, occ = add_record(store, jid2, "E1", "Общая запись")
+    assert uid_again == uid_shared
+    assert inserted is False and occ is True
+    uid_orphan, inserted2, occ2 = add_record(store, jid2, "E2", "Только второй")
+    assert inserted2 is True and occ2 is True
+
+    removed = store.discard_journal(jid2)
+    assert removed == 1
+    assert store.journal(jid2) is None
+    assert store.journal_by_sha("sha-2") is None
+    assert store.record(uid_orphan) is None
+    assert store.find_records("второй") == []
+    assert (
+        store.conn.execute(
+            "SELECT COUNT(*) FROM records_fts WHERE uid = ?", (uid_orphan,)
+        ).fetchone()[0]
+        == 0
+    )
+    assert store.record(uid_shared) is not None
+    assert store.record(uid_keep) is not None
+    assert [o["journal_id"] for o in store.occurrences(uid_shared)] == [jid1]
+    assert [o["journal_id"] for o in store.occurrences(uid_keep)] == [jid1]
+    assert store.overview()["records"] == 2
+    assert store.overview()["occurrences"] == 2
+    assert store.overview()["journals"] == 1
+    assert store.check() == []
+
+    # Discarding a missing journal is a no-op and reports no orphans.
+    assert store.discard_journal(9999) == 0
+    assert store.check() == []
+
+
 def test_insert_record_if_new_dedup_and_fts(store):
     jid = add_journal(store)
     uid1, inserted1, occ1 = add_record(
@@ -479,6 +518,120 @@ def test_find_invalid_fts_syntax_returns_empty(store):
     assert isinstance(store.find_records('" AND ( OR *'), list)
 
 
+def test_find_malformed_fts_expression_returns_empty(store, monkeypatch):
+    import source.kb.store as store_module
+
+    store.create_node(parent_id=None, title="Право")
+    jid = add_journal(store)
+    add_record(store, jid, "E1", "Право")
+    for bad in ('"unterminated', "AND ( OR *"):
+        monkeypatch.setattr(
+            store_module, "_fts_expression", lambda _q, bad=bad: bad
+        )
+        assert store.find_nodes("право") == []
+        assert store.find_records("право") == []
+
+
+def test_find_operator_words_are_literal_quoted_tokens(store):
+    jid = add_journal(store)
+    root = store.create_node(parent_id=None, title="Логика")
+    child = store.create_node(parent_id=root, title="Оператор AND и OR")
+    u1, _, _ = add_record(
+        store, jid, "E1", "A AND B OR C NOT D", summary="Булева логика"
+    )
+    u2, _, _ = add_record(
+        store, jid, "E2", "Обычный текст без операторов", summary="Прочее"
+    )
+
+    assert [n["node_id"] for n in store.find_nodes("AND")] == [child]
+    assert [n["node_id"] for n in store.find_nodes("OR")] == [child]
+    assert store.find_nodes("NOT") == []
+
+    for query in ("AND", "OR", "NOT", '"AND"', "AND OR NOT", "and"):
+        found = {r["uid"] for r in store.find_records(query)}
+        assert u1 in found, query
+        assert u2 not in found, query
+    assert {r["uid"] for r in store.find_records("логика")} == {u1}
+    assert {r["uid"] for r in store.find_records("обычн")} == {u2}
+
+
+def test_find_does_not_mask_non_fts_database_errors(store):
+    store.create_node(parent_id=None, title="Право")
+    store.conn.execute("DROP TABLE nodes_fts")
+    store.conn.execute("DROP TABLE records_fts")
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):
+        store.find_nodes("право")
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):
+        store.find_records("право")
+
+
+def test_nodes_fts_rowid_delete_and_update(store):
+    root = store.create_node(parent_id=None, title="Корпус")
+    child = store.create_node(parent_id=root, title="Право собственности")
+    grand = store.create_node(parent_id=child, title="Земля")
+
+    def fts_rows():
+        return [
+            (int(row[0]), int(row[1]))
+            for row in store.conn.execute(
+                "SELECT rowid, node_id FROM nodes_fts ORDER BY rowid"
+            )
+        ]
+
+    assert fts_rows() == [(root, root), (child, child), (grand, grand)]
+
+    store.update_node(child, title="Новое право", summary="Сводка")
+    assert fts_rows() == [(root, root), (child, child), (grand, grand)]
+    assert store.find_nodes("собственн") == []
+    assert [n["node_id"] for n in store.find_nodes("новое")] == [child]
+    assert [n["node_id"] for n in store.find_nodes("земля")] == [grand]
+
+    store.delete_node(child)
+    assert fts_rows() == [(root, root)]
+    assert store.find_nodes("новое") == []
+    assert store.find_nodes("земля") == []
+    assert store.check() == []
+
+
+def test_fts_sync_all_after_direct_sql_edits(store):
+    jid = add_journal(store)
+    root = store.create_node(
+        parent_id=None, title="Старый заголовок", summary="старое"
+    )
+    extra = store.create_node(parent_id=root, title="Лишний узел")
+    uid, _, _ = add_record(
+        store, jid, "E1", "Старый текст", summary="Старая сводка"
+    )
+
+    store.conn.execute(
+        "UPDATE nodes SET title = 'Новый заголовок' WHERE node_id = ?", (root,)
+    )
+    store.conn.execute(
+        "UPDATE records SET summary = 'Новая сводка', text = 'Новый текст' "
+        "WHERE uid = ?",
+        (uid,),
+    )
+    store.conn.execute("DELETE FROM nodes WHERE node_id = ?", (extra,))
+    issues = store.check()
+    assert any("nodes_fts" in issue for issue in issues)
+    assert any("records_fts" in issue for issue in issues)
+
+    store.fts_sync_all()
+    assert store.check() == []
+    rows = [
+        (int(row[0]), int(row[1]))
+        for row in store.conn.execute(
+            "SELECT rowid, node_id FROM nodes_fts ORDER BY rowid"
+        )
+    ]
+    assert rows == [(root, root)]
+    assert [n["node_id"] for n in store.find_nodes("новый")] == [root]
+    assert store.find_nodes("старый") == []
+    assert store.find_nodes("лишний") == []
+    assert [r["uid"] for r in store.find_records("новый")] == [uid]
+    assert store.find_records("старый") == []
+
+
 def test_fts_sync_all_rebuilds(store):
     jid = add_journal(store)
     root = store.create_node(
@@ -563,6 +716,26 @@ def test_check_clean_db(store):
     child = store.create_node(parent_id=root, title="Ветка")
     uid, _, _ = add_record(store, jid, "E1", "Текст")
     store.attach_records(child, [uid])
+    assert store.check() == []
+
+
+def test_check_flags_orphan_record_and_is_clean_once_removed(store):
+    store.conn.execute(
+        "INSERT INTO records(uid, label, summary, text) "
+        "VALUES('ghost-uid', 'факт', 'ghost', 'ghost text')"
+    )
+    store.conn.execute(
+        "INSERT INTO records_fts(uid, summary, text) "
+        "VALUES('ghost-uid', 'ghost', 'ghost text')"
+    )
+    issues = store.check()
+    assert len(issues) == 1
+    assert "ghost-uid" in issues[0]
+    assert "no occurrences" in issues[0]
+    assert "без вхождений" in issues[0]
+
+    store.conn.execute("DELETE FROM records_fts WHERE uid = 'ghost-uid'")
+    store.conn.execute("DELETE FROM records WHERE uid = 'ghost-uid'")
     assert store.check() == []
 
 

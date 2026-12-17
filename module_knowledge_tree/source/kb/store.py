@@ -196,7 +196,23 @@ def _fts_expression(query: str) -> str:
             continue
         seen.add(word)
         words.append(word)
-    return " OR ".join(f"{word}*" for word in words)
+    # Quote every token so FTS operators/literals (AND/OR/NOT/NEAR/...) are
+    # matched as literal words. Tokens come from ``_QUERY_TOKEN_RE`` and can
+    # never contain a double quote, so no escaping is needed.
+    return " OR ".join(f'"{word}"*' for word in words)
+
+
+def _is_fts_syntax_error(exc: sqlite3.OperationalError) -> bool:
+    """Whether ``exc`` looks like an FTS5 query-syntax error."""
+
+    message = str(exc).lower()
+    return (
+        "fts5" in message
+        or "syntax error" in message
+        or "unterminated string" in message
+        or "malformed match" in message
+        or "unknown special query" in message
+    )
 
 
 class Store:
@@ -451,6 +467,48 @@ class Store:
                 (int(records_total), int(records_new), int(records_dup), journal_id),
             )
 
+    def discard_journal(self, journal_id: int) -> int:
+        """Remove a journal and all traces of its incomplete import.
+
+        In one transaction: delete the journal's occurrences, delete its
+        ``journals`` row, then delete every record left without any occurrence
+        together with its ``records_fts`` row (and any node binding, if a ghost
+        had somehow been attached). Records referenced by other journals are
+        left untouched.
+
+        Returns the number of orphan records removed.
+        """
+
+        with self.transaction():
+            self._conn.execute(
+                "DELETE FROM occurrences WHERE journal_id = ?", (journal_id,)
+            )
+            self._conn.execute(
+                "DELETE FROM journals WHERE journal_id = ?", (journal_id,)
+            )
+            orphan_uids = [
+                str(row[0])
+                for row in self._conn.execute(
+                    "SELECT r.uid FROM records r "
+                    "LEFT JOIN occurrences o ON o.uid = r.uid "
+                    "WHERE o.uid IS NULL ORDER BY r.uid"
+                )
+            ]
+            if orphan_uids:
+                self._conn.executemany(
+                    "DELETE FROM node_records WHERE uid = ?",
+                    [(uid,) for uid in orphan_uids],
+                )
+                self._conn.executemany(
+                    "DELETE FROM records_fts WHERE uid = ?",
+                    [(uid,) for uid in orphan_uids],
+                )
+                self._conn.executemany(
+                    "DELETE FROM records WHERE uid = ?",
+                    [(uid,) for uid in orphan_uids],
+                )
+            return len(orphan_uids)
+
     def insert_record_if_new(
         self, uid: str, label: str, summary: str, text: str
     ) -> bool:
@@ -639,9 +697,9 @@ class Store:
                 "UPDATE nodes SET path = ? WHERE node_id = ?", (path, node_id)
             )
             self._conn.execute(
-                "INSERT INTO nodes_fts(node_id, title, summary, keywords) "
-                "VALUES(?, ?, ?, ?)",
-                (node_id, title, summary, _keywords_fts(keyword_list)),
+                "INSERT INTO nodes_fts(rowid, node_id, title, summary, keywords) "
+                "VALUES(?, ?, ?, ?, ?)",
+                (node_id, node_id, title, summary, _keywords_fts(keyword_list)),
             )
             return node_id
 
@@ -699,12 +757,18 @@ class Store:
                 ),
             )
             self._conn.execute(
-                "DELETE FROM nodes_fts WHERE node_id = ?", (node_id,)
+                "DELETE FROM nodes_fts WHERE rowid = ?", (node_id,)
             )
             self._conn.execute(
-                "INSERT INTO nodes_fts(node_id, title, summary, keywords) "
-                "VALUES(?, ?, ?, ?)",
-                (node_id, new_title, new_summary, _keywords_fts(new_keywords)),
+                "INSERT INTO nodes_fts(rowid, node_id, title, summary, keywords) "
+                "VALUES(?, ?, ?, ?, ?)",
+                (
+                    node_id,
+                    node_id,
+                    new_title,
+                    new_summary,
+                    _keywords_fts(new_keywords),
+                ),
             )
 
     def delete_node(self, node_id: int) -> None:
@@ -730,7 +794,7 @@ class Store:
             ).fetchall()
             subtree_ids = [int(r[0]) for r in subtree_rows]
             self._conn.executemany(
-                "DELETE FROM nodes_fts WHERE node_id = ?",
+                "DELETE FROM nodes_fts WHERE rowid = ?",
                 [(nid,) for nid in subtree_ids],
             )
             # ON DELETE CASCADE removes descendants and node_records.
@@ -893,8 +957,10 @@ class Store:
                 """,
                 (expression, int(limit)),
             ).fetchall()
-        except sqlite3.Error:
-            return []
+        except sqlite3.OperationalError as exc:
+            if _is_fts_syntax_error(exc):
+                return []
+            raise
         result = []
         for row in rows:
             item = dict(row)
@@ -929,8 +995,10 @@ class Store:
         params.append(int(limit))
         try:
             rows = self._conn.execute(sql, params).fetchall()
-        except sqlite3.Error:
-            return []
+        except sqlite3.OperationalError as exc:
+            if _is_fts_syntax_error(exc):
+                return []
+            raise
         return [dict(row) for row in rows]
 
     def fts_sync_all(self) -> None:
@@ -944,10 +1012,11 @@ class Store:
                 "SELECT node_id, title, summary, keywords FROM nodes ORDER BY node_id"
             ).fetchall()
             self._conn.executemany(
-                "INSERT INTO nodes_fts(node_id, title, summary, keywords) "
-                "VALUES(?, ?, ?, ?)",
+                "INSERT INTO nodes_fts(rowid, node_id, title, summary, keywords) "
+                "VALUES(?, ?, ?, ?, ?)",
                 [
                     (
+                        row["node_id"],
                         row["node_id"],
                         row["title"],
                         row["summary"],
@@ -1135,6 +1204,21 @@ class Store:
             issues.append(
                 f"occurrences: ({row['journal_id']}, {row['source_id']}) "
                 f"points to missing record {row['uid']}"
+            )
+
+        # Orphan/ghost records: a record with no occurrences that is also not
+        # bound to any node is invisible to unplaced_records() and must never
+        # pass check() silently. (A record attached to a node is still visible
+        # through node_records(); fixture-built trees may bind such records.)
+        for row in self._conn.execute(
+            "SELECT r.uid AS uid FROM records r "
+            "LEFT JOIN occurrences o ON o.uid = r.uid "
+            "LEFT JOIN node_records nr ON nr.uid = r.uid "
+            "WHERE o.uid IS NULL AND nr.uid IS NULL ORDER BY r.uid"
+        ):
+            issues.append(
+                f"records: record {row['uid']} has no occurrences "
+                "(без вхождений)"
             )
 
         # nodes_fts consistency.

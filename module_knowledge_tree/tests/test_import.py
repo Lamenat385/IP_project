@@ -290,14 +290,161 @@ def test_import_resets_unfinished_journal(tmp_path, store):
 def test_import_line_errors_report_line_number(tmp_path, store, bad_line, expected_fragment):
     path = tmp_path / "journal.jsonl"
     write_journal(path, [make_line("E1", "Хорошая строка"), "", bad_line])
+    # batch_size=1 commits the first good line before the bad line fails.
     with pytest.raises(ValueError) as exc_info:
-        import_journal(store, path)
+        import_journal(store, path, batch_size=1)
     message = str(exc_info.value)
     assert message.startswith("line 3: "), message
     assert expected_fragment in message
-    # Journal is left unfinished so a later retry resets it.
-    journal = store.journal_by_sha(file_sha256(path))
-    assert journal["status"] == "importing"
+    # The failed import leaves no journal, occurrences, records or FTS rows.
+    assert store.journal_by_sha(file_sha256(path)) is None
+    overview = store.overview()
+    assert overview["records"] == 0
+    assert overview["occurrences"] == 0
+    assert overview["journals"] == 0
+    assert overview["unplaced"] == 0
+    assert store.check() == []
+    assert store.conn.execute("SELECT COUNT(*) FROM records_fts").fetchone()[0] == 0
+
+
+def test_import_failed_import_leaves_no_ghosts_and_retry_starts_clean(tmp_path, store):
+    path = tmp_path / "journal.jsonl"
+    good = [make_line("E1", "Первый текст"), make_line("E2", "Второй текст")]
+    write_journal(path, [*good, "{not json"])
+    with pytest.raises(ValueError, match="line 3:"):
+        import_journal(store, path, batch_size=1)
+
+    assert store.overview()["records"] == 0
+    assert store.overview()["occurrences"] == 0
+    assert store.overview()["journals"] == 0
+    assert store.overview()["unplaced"] == 0
+    assert store.check() == []
+    assert store.find_records("первый") == []
+    assert store.conn.execute("SELECT COUNT(*) FROM records_fts").fetchone()[0] == 0
+
+    # Retry a fixed file: it starts completely clean and counts all as new.
+    write_journal(path, [*good, make_line("E3", "Третий текст")])
+    result = import_journal(store, path, batch_size=1)
+    assert result.skipped is False
+    assert (result.records_total, result.records_new, result.records_dup) == (3, 3, 0)
+    assert store.journal(result.journal_id)["status"] == "done"
+    assert store.overview()["records"] == 3
+    assert store.overview()["occurrences"] == 3
+    assert store.overview()["journals"] == 1
+    assert store.check() == []
+    assert len(store.find_records("текст")) == 3
+
+
+def test_import_failure_preserves_records_from_other_journals(tmp_path, store):
+    j1 = tmp_path / "j1.jsonl"
+    j2 = tmp_path / "j2.jsonl"
+    write_journal(
+        j1,
+        [
+            make_line("E1", "Общий текст", "факт", "Из первого"),
+            make_line("E2", "Только первый журнал", "закон", "Первый"),
+        ],
+    )
+    first = import_journal(store, j1)
+    uid_shared = record_uid("Общий текст", "факт")
+    uid_first = record_uid("Только первый журнал", "закон")
+
+    write_journal(
+        j2,
+        [
+            make_line("E1", "Общий текст", "факт", "Из второго"),
+            make_line("E2", "Только второй журнал", "умение", "Второй"),
+            make_line("E3", "Битая метка", "нет", "Плохая"),
+        ],
+    )
+    with pytest.raises(ValueError, match="line 3:"):
+        import_journal(store, j2, batch_size=1)
+
+    # Journal 2 is gone; journal 1 and its records/occurrences/FTS survive.
+    assert store.journal_by_sha(file_sha256(j2)) is None
+    assert store.journal(first.journal_id) is not None
+    assert store.overview()["journals"] == 1
+    assert store.overview()["records"] == 2
+    assert store.overview()["occurrences"] == 2
+    assert store.check() == []
+    assert store.record(uid_shared) is not None
+    assert store.record(uid_first) is not None
+    assert store.record(record_uid("Только второй журнал", "умение")) is None
+    assert [o["journal_id"] for o in store.occurrences(uid_shared)] == [
+        first.journal_id
+    ]
+    assert len(store.find_records("общий")) == 1
+    assert store.find_records("второй") == []
+    assert store.conn.execute("SELECT COUNT(*) FROM records_fts").fetchone()[0] == 2
+
+
+def test_import_duplicate_source_id_in_file_rolls_back(tmp_path, store):
+    path = tmp_path / "journal.jsonl"
+    write_journal(
+        path,
+        [
+            make_line("E1", "Первая строка"),
+            make_line("E1", "Другая строка с тем же id"),
+            make_line("E2", "Третья строка"),
+        ],
+    )
+    with pytest.raises(ValueError) as exc_info:
+        import_journal(store, path, batch_size=1)
+    message = str(exc_info.value)
+    assert message.startswith("line 2: "), message
+    assert "duplicate id" in message and "E1" in message
+
+    assert store.overview()["records"] == 0
+    assert store.overview()["occurrences"] == 0
+    assert store.overview()["journals"] == 0
+    assert store.check() == []
+    assert store.conn.execute("SELECT COUNT(*) FROM records_fts").fetchone()[0] == 0
+
+
+def test_import_duplicate_source_id_in_same_batch_rolls_back(tmp_path, store):
+    path = tmp_path / "journal.jsonl"
+    write_journal(
+        path,
+        [make_line("E1", "Строка один"), make_line("E1", "Строка два")],
+    )
+    with pytest.raises(ValueError, match="duplicate id"):
+        import_journal(store, path)
+    assert store.overview()["records"] == 0
+    assert store.overview()["occurrences"] == 0
+    assert store.overview()["journals"] == 0
+    assert store.check() == []
+
+
+def test_import_failure_in_progress_callback_rolls_back(tmp_path, store):
+    path = tmp_path / "journal.jsonl"
+    write_journal(
+        path,
+        [make_line("E1", "Текст один"), make_line("E2", "Текст два")],
+    )
+
+    def boom(_: int) -> None:
+        raise OSError("disk hiccup")
+
+    with pytest.raises(OSError, match="disk hiccup"):
+        import_journal(store, path, batch_size=1, progress=boom)
+    assert store.journal_by_sha(file_sha256(path)) is None
+    assert store.overview()["records"] == 0
+    assert store.overview()["occurrences"] == 0
+    assert store.overview()["journals"] == 0
+    assert store.check() == []
+    assert store.conn.execute("SELECT COUNT(*) FROM records_fts").fetchone()[0] == 0
+
+
+def test_import_empty_file_imports_done_journal(tmp_path, store):
+    path = tmp_path / "empty.jsonl"
+    path.write_text(" \n\t\n", encoding="utf-8")
+    result = import_journal(store, path)
+    assert result.skipped is False
+    assert (result.records_total, result.records_new, result.records_dup) == (0, 0, 0)
+    assert store.journal(result.journal_id)["status"] == "done"
+    assert store.overview()["journals"] == 1
+    assert store.overview()["records"] == 0
+    assert store.check() == []
 
 
 def test_import_rejects_non_positive_batch_size(tmp_path, store):
