@@ -1,3 +1,0 @@
-FROM ./X.gguf
-PARAMETER temperature 0
-PARAMETER num_ctx 8192

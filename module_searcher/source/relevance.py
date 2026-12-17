@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import time
 
-from ollama import Client
+import requests
 
 from .config import Config
 from .search import SearchResult
@@ -22,44 +22,127 @@ class ModelUnavailable(RuntimeError):
     pass
 
 
+class _LlamaClient:
+    """Minimal client for a llama.cpp OpenAI-compatible server."""
+
+    def __init__(self, base_url: str, timeout: float) -> None:
+        self.base_url = (base_url or "").rstrip("/")
+        self.timeout = timeout
+
+    def _snippet(self, response: requests.Response, limit: int = 300) -> str:
+        text = (response.text or "").strip()
+        return text[:limit]
+
+    def list_models(self) -> list[str]:
+        url = f"{self.base_url}/v1/models"
+        try:
+            response = requests.get(url, timeout=self.timeout)
+        except requests.RequestException as exc:  # noqa: PERF203
+            raise ModelUnavailable(
+                f"cannot reach llama.cpp server at {self.base_url}; "
+                "start it with: llama-server -m <model.gguf> --port 8080"
+            ) from exc
+        if response.status_code >= 400:
+            raise ModelUnavailable(
+                f"llama.cpp server at {self.base_url} returned HTTP {response.status_code}: "
+                f"{self._snippet(response)}"
+            )
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise ModelUnavailable(
+                f"llama.cpp server at {self.base_url} returned invalid JSON: "
+                f"{self._snippet(response)}"
+            ) from exc
+
+        entries = None
+        if isinstance(payload, dict):
+            entries = payload.get("data")
+            if not entries:
+                entries = payload.get("models")
+        if not isinstance(entries, list):
+            entries = []
+
+        ids: list[str] = []
+        for entry in entries:
+            value = None
+            if isinstance(entry, dict):
+                for key in ("id", "model", "name"):
+                    candidate = entry.get(key)
+                    if isinstance(candidate, str) and candidate:
+                        value = candidate
+                        break
+            elif isinstance(entry, str) and entry:
+                value = entry
+            if value and value not in ids:
+                ids.append(value)
+        return ids
+
+    def chat(self, payload: dict) -> str:
+        url = f"{self.base_url}/v1/chat/completions"
+        try:
+            response = requests.post(url, json=payload, timeout=self.timeout)
+        except requests.RequestException as exc:
+            raise RuntimeError(
+                f"cannot reach llama.cpp server at {self.base_url}; "
+                "start it with: llama-server -m <model.gguf> --port 8080"
+            ) from exc
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"llama.cpp server at {self.base_url} returned HTTP {response.status_code}: "
+                f"{self._snippet(response)}"
+            )
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise RuntimeError(
+                f"llama.cpp server at {self.base_url} returned invalid JSON: "
+                f"{self._snippet(response)}"
+            ) from exc
+
+        if not isinstance(data, dict):
+            return ""
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return ""
+        first = choices[0]
+        if not isinstance(first, dict):
+            return ""
+        message = first.get("message")
+        if not isinstance(message, dict):
+            return ""
+        content = message.get("content")
+        if content is None:
+            return ""
+        return content if isinstance(content, str) else str(content)
+
+
 class RelevanceChecker:
     def __init__(self, cfg: Config, logger, events) -> None:
         self.cfg = cfg
         self.logger = logger
         self.events = events
-        self.client = Client(host=cfg.ollama_host, timeout=cfg.relevance_timeout)
+        self.client = _LlamaClient(cfg.llm_url, timeout=cfg.relevance_timeout)
         self.checked = 0
         self.relevant = 0
         self.errors = 0
 
     def ensure_model(self) -> None:
-        try:
-            listing = self.client.list()
-        except Exception as exc:  # noqa: BLE001
-            raise ModelUnavailable(f"cannot reach Ollama at {self.cfg.ollama_host}: {exc!r}") from exc
-
-        names: set[str] = set()
-        models = getattr(listing, "models", None)
-        if models is None and isinstance(listing, dict):
-            models = listing.get("models", [])
-        for model in models or []:
-            for attr in ("model", "name"):
-                value = getattr(model, attr, None)
-                if value is None and isinstance(model, dict):
-                    value = model.get(attr)
-                if value:
-                    value = str(value)
-                    names.add(value)
-                    if ":" in value:
-                        names.add(value.split(":", 1)[0])
-                    else:
-                        names.add(f"{value}:latest")
-
-        if self.cfg.model not in names:
+        available = self.client.list_models()
+        if not available:
             raise ModelUnavailable(
-                f"model {self.cfg.model!r} not found in Ollama; available: {sorted(names)}"
+                f"llama.cpp server at {self.cfg.llm_url} reported no models; "
+                "start it with: llama-server -m <model.gguf> --port 8080"
             )
-        self.logger.info("Ollama model ready: %s (host=%s)", self.cfg.model, self.cfg.ollama_host)
+
+        if not self.cfg.model:
+            self.cfg.model = available[0]
+        elif self.cfg.model not in available:
+            raise ModelUnavailable(
+                f"model {self.cfg.model!r} is not available on llama.cpp server at "
+                f"{self.cfg.llm_url}; available: {available}"
+            )
+        self.logger.info("llama.cpp model ready: %s (url=%s)", self.cfg.model, self.cfg.llm_url)
 
     @staticmethod
     def _strip_thinking(text: str) -> str:
@@ -99,21 +182,19 @@ class RelevanceChecker:
                 "Is this document relevant to the topic? Answer YES or NO."
             )
 
-        response = self.client.chat(
-            model=self.cfg.model,
-            messages=[
+        payload = {
+            "model": self.cfg.model,
+            "messages": [
                 {"role": "system", "content": _SYSTEM_PROMPT},
                 {"role": "user", "content": user},
             ],
-            think=False,
-            options={"temperature": 0, "num_predict": 8, "top_p": 1.0, "seed": 42},
-        )
-        content = ""
-        message = getattr(response, "message", None)
-        if message is not None:
-            content = getattr(message, "content", "") or ""
-        elif isinstance(response, dict):
-            content = (response.get("message") or {}).get("content", "") or ""
+            "temperature": 0,
+            "seed": 42,
+            "top_p": 1.0,
+            "max_tokens": 8,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        content = self.client.chat(payload)
         return self._parse_verdict(content), content
 
     def check(self, theme: str, result: SearchResult) -> bool:

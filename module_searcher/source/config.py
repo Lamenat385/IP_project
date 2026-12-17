@@ -22,8 +22,8 @@ class Config:
     download_dir: Path = BASE_DIR / "downloads"
     log_dir: Path = BASE_DIR / "logs"
 
-    model: str = "x-gguf"
-    ollama_host: str = "http://127.0.0.1:11434"
+    model: str = ""
+    llm_url: str = "http://127.0.0.1:8080"
     region: str = "ru-ru"
     safesearch: str = "moderate"
 
@@ -70,14 +70,14 @@ class Config:
 def parse_args(argv: list[str] | None = None) -> Config:
     parser = argparse.ArgumentParser(
         prog="module_searcher",
-        description="Search PDF files via DuckDuckGo, filter by relevance with a local Ollama model, download and reject scans.",
+        description="Search PDF files via DuckDuckGo, filter by relevance with a local llama.cpp server, download and reject scans.",
     )
     parser.add_argument("--themes-file", type=Path, default=Config.themes_file)
     parser.add_argument("--download-dir", type=Path, default=Config.download_dir)
     parser.add_argument("--log-dir", type=Path, default=Config.log_dir)
 
     parser.add_argument("--model", default=Config.model)
-    parser.add_argument("--ollama-host", default=Config.ollama_host)
+    parser.add_argument("--llm-url", default=Config.llm_url)
     parser.add_argument("--region", default=Config.region)
     parser.add_argument("--safesearch", choices=["on", "moderate", "off"], default=Config.safesearch)
 
@@ -121,7 +121,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
         download_dir=args.download_dir,
         log_dir=args.log_dir,
         model=args.model,
-        ollama_host=args.ollama_host,
+        llm_url=args.llm_url,
         region=args.region,
         safesearch=args.safesearch,
         batch_min=args.batch_min,
