@@ -1098,8 +1098,11 @@ class Pipeline:
             summary.elapsed_s = round(time.perf_counter() - started, 3)
             return summary
 
-        state = self._prepare_state(len(blocks))
+        # Resolve the model (and auto-fill cfg.model when it is empty) before
+        # state is loaded/written or compared on --resume, so the resolved id
+        # matches what state.json stores.
         self.extractor.ensure_model()
+        state = self._prepare_state(len(blocks))
 
         try:
             self._process_pending(state, summary)

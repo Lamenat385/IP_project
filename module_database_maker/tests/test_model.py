@@ -1,12 +1,15 @@
-"""Tests for response parsing and the Ollama wrapper (CONTRACT 6.6).
+"""Tests for response parsing and the llama.cpp HTTP client (CONTRACT 6.6).
 
-No network is touched: ``parse_response`` is pure and the extractor tests use a
-fake client object injected in place of the real one.
+No network is touched: ``parse_response`` is pure and the extractor tests patch
+the module-level ``_urlopen`` transport with a fake that records every request
+and returns canned JSON (or raises connection/HTTP errors).
 """
 
 from __future__ import annotations
 
+import io
 import json
+import urllib.error
 
 import pytest
 
@@ -200,7 +203,7 @@ def test_model_reply_defaults():
 
 
 # --------------------------------------------------------------------------- #
-# Extractor with a fake (offline) client
+# Extractor with a fake (offline) HTTP transport
 # --------------------------------------------------------------------------- #
 
 
@@ -212,73 +215,146 @@ class _Events:
         self.items.append((event, dict(fields)))
 
 
-class _FakeClient:
-    def __init__(self, responses: list[object], models: tuple[str, ...] = ("qwen3.5:4b",)) -> None:
-        self._responses = list(responses)
-        self._models = models
-        self.chat_kwargs: list[dict] = []
-        self.list_calls = 0
+class _FakeResponse:
+    def __init__(self, payload: object) -> None:
+        if isinstance(payload, bytes):
+            self._raw = payload
+        elif isinstance(payload, str):
+            self._raw = payload.encode("utf-8")
+        else:
+            self._raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
-    def list(self):
-        self.list_calls += 1
-        return {"models": [{"model": name} for name in self._models]}
+    def read(self) -> bytes:
+        return self._raw
 
-    def chat(self, **kwargs):
-        self.chat_kwargs.append(kwargs)
-        response = self._responses.pop(0)
-        if isinstance(response, BaseException):
-            raise response
-        return response
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *exc_info: object) -> bool:
+        return False
 
 
-def _response(content: str, *, thinking: str = "") -> dict:
+class _FakeTransport:
+    """Drop-in for ``source.model._urlopen``: records requests, pops replies."""
+
+    def __init__(self, *items: object) -> None:
+        self.requests: list[dict] = []
+        self._items = list(items)
+
+    def push(self, item: object) -> None:
+        self._items.append(item)
+
+    def __call__(self, request, timeout=None):  # noqa: ANN001, ANN201
+        body = None
+        if request.data is not None:
+            raw = request.data
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8")
+            body = json.loads(raw)
+        self.requests.append(
+            {
+                "method": request.get_method(),
+                "url": request.full_url,
+                "headers": {key.lower(): value for key, value in request.header_items()},
+                "body": body,
+                "timeout": timeout,
+            }
+        )
+        if not self._items:
+            raise AssertionError(
+                f"unexpected HTTP request: {request.get_method()} {request.full_url}"
+            )
+        item = self._items.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        if isinstance(item, _FakeResponse):
+            return item
+        return _FakeResponse(item)
+
+
+def _chat_response(
+    content: str,
+    *,
+    reasoning: str | None = None,
+    prompt_tokens: int | None = 111,
+    completion_tokens: int | None = 22,
+) -> dict:
+    message: dict[str, object] = {"content": content}
+    if reasoning is not None:
+        message["reasoning_content"] = reasoning
+    payload: dict[str, object] = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "choices": [
+            {
+                "index": 0,
+                "message": message,
+                "finish_reason": "stop",
+            }
+        ],
+    }
+    usage: dict[str, object] = {}
+    if prompt_tokens is not None:
+        usage["prompt_tokens"] = prompt_tokens
+    if completion_tokens is not None:
+        usage["completion_tokens"] = completion_tokens
+    if usage:
+        payload["usage"] = usage
+    return payload
+
+
+def _models_response(*ids: str) -> dict:
     return {
-        "message": {"content": content, "thinking": thinking},
-        "prompt_eval_count": 111,
-        "eval_count": 22,
+        "object": "list",
+        "data": [{"id": model_id, "object": "model", "owned_by": "llamacpp"} for model_id in ids],
     }
 
 
-def _extractor(config_factory, responses: list[object]):
-    cfg = config_factory(model="qwen3.5:4b", retries=0)
+@pytest.fixture
+def fake_transport(monkeypatch):
+    """Install a fresh :class:`_FakeTransport` and return it."""
+
+    def install(*items: object) -> _FakeTransport:
+        transport = _FakeTransport(*items)
+        monkeypatch.setattr(model_module, "_urlopen", transport)
+        return transport
+
+    return install
+
+
+def _extractor(config_factory, **overrides: object):
+    options: dict[str, object] = {"model": "server-model", "retries": 0}
+    options.update(overrides)
+    cfg = config_factory(**options)
     events = _Events()
     extractor = Extractor(cfg, None, events)
-    extractor._client = _FakeClient(responses)  # noqa: SLF001 - injected fake
-    return extractor, events
+    return extractor, events, cfg
 
 
-def test_ensure_model_fails_without_the_ollama_package(config_factory, monkeypatch):
-    monkeypatch.setattr(model_module, "Client", None)
-    extractor = Extractor(config_factory(), None, None)
-    with pytest.raises(ModelUnavailable):
-        extractor.ensure_model()
-
-
-def test_ensure_model_reports_a_missing_model(config_factory):
-    extractor, _ = _extractor(config_factory, [])
-    extractor._client = _FakeClient([], models=("llama3:8b",))  # noqa: SLF001
-    with pytest.raises(ModelUnavailable) as error:
-        extractor.ensure_model()
-    assert "ollama pull qwen3.5:4b" in str(error.value)
-
-
-def test_ensure_model_accepts_an_installed_model(config_factory):
-    extractor, events = _extractor(config_factory, [])
-    extractor.ensure_model()
-    assert extractor._client.list_calls == 1  # noqa: SLF001
-    assert [event for event, _ in events.items] == ["model_ready"]
-
-
-def test_extract_calls_ollama_with_contract_options(config_factory, make_block):
-    content = _payload(_record_dict())
-    extractor, events = _extractor(config_factory, [_response(content, thinking="шум")])
-    window = [
+def _window(make_block):
+    return [
         make_block("B000041", "контекст до"),
         make_block("B000042", "центральный текст блока"),
         make_block("B000043", "контекст после"),
     ]
 
-    reply = extractor.extract(window, "B000042")
+
+def test_extract_sends_openai_compatible_chat_request(
+    config_factory, make_block, fake_transport
+):
+    content = _payload(_record_dict())
+    transport = fake_transport(
+        _chat_response(content, reasoning="шум"),
+    )
+    extractor, events, _cfg = _extractor(
+        config_factory,
+        temperature=0.25,
+        seed=7,
+        num_predict=512,
+        think=False,
+    )
+
+    reply = extractor.extract(_window(make_block), "B000042")
 
     assert isinstance(reply, ModelReply)
     assert [record.block_id for record in reply.records] == ["B000042"]
@@ -287,34 +363,99 @@ def test_extract_calls_ollama_with_contract_options(config_factory, make_block):
     assert reply.prompt_tokens == 111
     assert reply.eval_tokens == 22
     assert reply.latency_s >= 0.0
-
-    kwargs = extractor._client.chat_kwargs[0]  # noqa: SLF001
-    assert kwargs["model"] == "qwen3.5:4b"
-    assert kwargs["format"] == RECORDS_SCHEMA
-    assert kwargs["think"] is False
-    roles = [message["role"] for message in kwargs["messages"]]
-    assert roles == ["system", "user"]
-    assert kwargs["messages"][0]["content"] == SYSTEM_PROMPT
-    assert "ЦЕНТРАЛЬНЫЙ" in kwargs["messages"][1]["content"]
-    options = kwargs["options"]
-    assert options["temperature"] == 0.0
-    assert options["seed"] == 42
-    assert options["num_ctx"] == 16384
-    assert options["num_predict"] == 3072
-    assert options["top_p"] == 1.0
-
     assert [event for event, _ in events.items][-1] == "model_call"
 
+    assert len(transport.requests) == 1
+    request = transport.requests[0]
+    assert request["method"] == "POST"
+    assert request["url"] == "http://127.0.0.1:8080/v1/chat/completions"
+    assert request["headers"]["content-type"] == "application/json"
+    assert request["timeout"] == 300.0
 
-def test_thinking_only_reply_names_the_num_predict_fix(config_factory, make_block):
-    # Real behaviour of qwen3.5:4b with --think and num_predict=2048: the whole
-    # budget goes to reasoning and message.content stays empty.
-    extractor, _ = _extractor(config_factory, [_response("", thinking="долгие рассуждения")])
-    extractor.cfg.think = True
+    body = request["body"]
+    assert body["model"] == "server-model"
+    assert body["temperature"] == 0.25
+    assert body["seed"] == 7
+    assert body["top_p"] == 1.0
+    assert body["max_tokens"] == 512
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "records",
+            "strict": True,
+            "schema": RECORDS_SCHEMA,
+        },
+    }
+    assert "think" not in body
+    assert "options" not in body
+    roles = [message["role"] for message in body["messages"]]
+    assert roles == ["system", "user"]
+    assert body["messages"][0]["content"] == SYSTEM_PROMPT
+    assert "ЦЕНТРАЛЬНЫЙ" in body["messages"][1]["content"]
 
-    window = [make_block("B000042", "центральный текст блока")]
+
+def test_extract_enables_thinking_via_chat_template_kwargs(
+    config_factory, make_block, fake_transport
+):
+    transport = fake_transport(_chat_response(_payload(_record_dict())))
+    extractor, _events, _cfg = _extractor(config_factory, think=True)
+
+    reply = extractor.extract(_window(make_block), "B000042")
+
+    assert len(reply.records) == 1
+    body = transport.requests[0]["body"]
+    assert body["chat_template_kwargs"] == {"enable_thinking": True}
+    assert "think" not in body
+    assert "options" not in body
+
+
+def test_extract_strips_inline_think_and_tolerates_missing_usage(
+    config_factory, make_block, fake_transport
+):
+    content = f"{THINK_OPEN}рассуждение{THINK_CLOSE}\n" + _payload(_record_dict())
+    transport = fake_transport(
+        _chat_response(content, prompt_tokens=None, completion_tokens=None)
+    )
+    extractor, _events, _cfg = _extractor(config_factory)
+
+    reply = extractor.extract(_window(make_block), "B000042")
+
+    assert [record.block_id for record in reply.records] == ["B000042"]
+    assert reply.thinking == ""
+    assert reply.prompt_tokens is None
+    assert reply.eval_tokens is None
+    assert len(transport.requests) == 1
+
+
+def test_reasoning_content_only_reply_names_the_num_predict_fix(
+    config_factory, make_block, fake_transport
+):
+    # With --think and a small --num-predict the whole budget goes to
+    # reasoning and message.content stays empty.
+    fake_transport(_chat_response("", reasoning="долгие рассуждения"))
+    extractor, _events, _cfg = _extractor(config_factory, think=True, num_predict=2048)
+
     with pytest.raises(ModelParseError) as error:
-        extractor.extract(window, "B000042")
+        extractor.extract(_window(make_block), "B000042")
+
+    message = str(error.value)
+    assert "reasoning text" in message
+    assert "--num-predict" in message
+    assert "2048" in message
+    assert "--no-think" in message
+    assert extractor.calls == 1
+
+
+def test_inline_think_only_reply_names_the_num_predict_fix(
+    config_factory, make_block, fake_transport
+):
+    content = f"{THINK_OPEN}долгие рассуждения{THINK_CLOSE}"
+    fake_transport(_chat_response(content))
+    extractor, _events, _cfg = _extractor(config_factory, think=True)
+
+    with pytest.raises(ModelParseError) as error:
+        extractor.extract(_window(make_block), "B000042")
 
     message = str(error.value)
     assert "reasoning text" in message
@@ -322,42 +463,248 @@ def test_thinking_only_reply_names_the_num_predict_fix(config_factory, make_bloc
     assert "--no-think" in message
 
 
-def test_extract_retries_after_a_parse_error(config_factory, make_block):
-    extractor, events = _extractor(config_factory, [])
-    extractor.cfg.retries = 1
-    good = _payload(_record_dict())
-    extractor._client = _FakeClient([_response("не json"), _response(good)])  # noqa: SLF001
+@pytest.mark.parametrize("status", [400, 404, 500, 503])
+def test_http_error_includes_status_and_body_snippet(
+    config_factory, make_block, fake_transport, status
+):
+    error = urllib.error.HTTPError(
+        "http://127.0.0.1:8080/v1/chat/completions",
+        status,
+        "Server Error",
+        {},
+        io.BytesIO(b'{"error":{"message":"bad json_schema"}}'),
+    )
+    fake_transport(error)
+    extractor, events, _cfg = _extractor(config_factory)
 
-    window = [make_block("B000042", "центральный текст блока")]
-    reply = extractor.extract(window, "B000042")
+    with pytest.raises(ModelError) as excinfo:
+        extractor.extract(_window(make_block), "B000042")
+
+    message = str(excinfo.value)
+    assert str(status) in message
+    assert "bad json_schema" in message
+    assert "llama.cpp server" in message
+    assert [event for event, _ in events.items][-1] == "model_error"
+
+
+def test_ensure_model_http_error_includes_snippet_as_unavailable(
+    config_factory, fake_transport
+):
+    error = urllib.error.HTTPError(
+        "http://127.0.0.1:8080/v1/models",
+        500,
+        "Internal Server Error",
+        {},
+        io.BytesIO(b"model loading failed"),
+    )
+    fake_transport(error)
+    extractor, _events, _cfg = _extractor(config_factory)
+
+    with pytest.raises(ModelUnavailable) as excinfo:
+        extractor.ensure_model()
+
+    message = str(excinfo.value)
+    assert "500" in message
+    assert "model loading failed" in message
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        urllib.error.URLError(ConnectionRefusedError("connection refused")),
+        urllib.error.URLError("Name or service not known"),
+        TimeoutError("timed out"),
+    ],
+)
+def test_connection_failure_raises_model_unavailable(
+    config_factory, fake_transport, failure
+):
+    transport = fake_transport(failure)
+    extractor, _events, _cfg = _extractor(config_factory)
+
+    with pytest.raises(ModelUnavailable) as excinfo:
+        extractor.ensure_model()
+
+    message = str(excinfo.value)
+    assert "cannot reach llama.cpp server at http://127.0.0.1:8080" in message
+    assert "start it with: llama-server -m <model.gguf> --port 8080" in message
+    assert transport.requests[0]["method"] == "GET"
+    assert transport.requests[0]["url"] == "http://127.0.0.1:8080/v1/models"
+
+
+def test_connection_failure_during_extract_raises_model_unavailable(
+    config_factory, make_block, fake_transport
+):
+    failure = urllib.error.URLError(ConnectionRefusedError("connection refused"))
+    transport = fake_transport(failure, failure)
+    extractor, _events, _cfg = _extractor(config_factory, retries=1)
+
+    with pytest.raises(ModelUnavailable) as excinfo:
+        extractor.extract(_window(make_block), "B000042")
+
+    assert "cannot reach llama.cpp server at http://127.0.0.1:8080" in str(excinfo.value)
+    assert extractor.calls == 2
+    assert len(transport.requests) == 2
+
+
+def test_ensure_model_auto_resolves_empty_model_from_models_endpoint(
+    config_factory, make_block, fake_transport
+):
+    transport = fake_transport(
+        _models_response("org/model.gguf"),
+        _chat_response(_payload(_record_dict())),
+    )
+    extractor, events, cfg = _extractor(config_factory, model="")
+
+    extractor.ensure_model()
+
+    assert cfg.model == "org/model.gguf"
+    assert transport.requests[0]["method"] == "GET"
+    assert transport.requests[0]["url"] == "http://127.0.0.1:8080/v1/models"
+    assert transport.requests[0]["body"] is None
+    assert [event for event, _ in events.items] == ["model_ready"]
+    assert events.items[0][1]["model"] == "org/model.gguf"
+
+    reply = extractor.extract(_window(make_block), "B000042")
+    assert len(reply.records) == 1
+    assert transport.requests[1]["body"]["model"] == "org/model.gguf"
+
+
+def test_ensure_model_auto_resolution_uses_first_listed_id(
+    config_factory, fake_transport
+):
+    fake_transport(_models_response("first.gguf", "second.gguf"))
+    extractor, _events, cfg = _extractor(config_factory, model="")
+
+    extractor.ensure_model()
+
+    assert cfg.model == "first.gguf"
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [
+        {"models": [{"model": "a.gguf"}, {"name": "b.gguf"}]},
+        {"models": [{"id": "a.gguf"}, {"model": "b.gguf"}]},
+    ],
+)
+def test_models_endpoint_tolerates_models_shape(
+    config_factory, fake_transport, listing
+):
+    fake_transport(listing)
+    extractor, _events, cfg = _extractor(config_factory, model="b.gguf")
+
+    extractor.ensure_model()
+
+    assert cfg.model == "b.gguf"
+
+
+def test_explicit_unknown_model_lists_available(config_factory, fake_transport):
+    fake_transport(_models_response("a.gguf", "b.gguf"))
+    extractor, _events, cfg = _extractor(config_factory, model="missing.gguf")
+
+    with pytest.raises(ModelUnavailable) as excinfo:
+        extractor.ensure_model()
+
+    message = str(excinfo.value)
+    assert "missing.gguf" in message
+    assert "a.gguf" in message
+    assert "b.gguf" in message
+    assert "available" in message
+    assert cfg.model == "missing.gguf"
+
+
+def test_explicit_listed_model_is_accepted(config_factory, fake_transport):
+    fake_transport(_models_response("a.gguf", "b.gguf"))
+    extractor, events, cfg = _extractor(config_factory, model="b.gguf")
+
+    extractor.ensure_model()
+
+    assert cfg.model == "b.gguf"
+    assert [event for event, _ in events.items] == ["model_ready"]
+
+
+@pytest.mark.parametrize("listing", [{"data": []}, {"models": []}, {"data": [{}]}])
+def test_empty_model_list_raises_unavailable(config_factory, fake_transport, listing):
+    fake_transport(listing)
+    extractor, _events, cfg = _extractor(config_factory, model="")
+
+    with pytest.raises(ModelUnavailable) as excinfo:
+        extractor.ensure_model()
+
+    message = str(excinfo.value)
+    assert "no model" in message
+    assert "/v1/models" in message
+    assert cfg.model == ""
+
+
+def test_invalid_json_reply_raises_model_error(
+    config_factory, make_block, fake_transport
+):
+    fake_transport(_FakeResponse(b"<html>not json</html>"))
+    extractor, _events, _cfg = _extractor(config_factory)
+
+    with pytest.raises(ModelError) as excinfo:
+        extractor.extract(_window(make_block), "B000042")
+
+    message = str(excinfo.value)
+    assert "invalid JSON" in message
+    assert "not json" in message
+
+
+def test_extract_retries_after_a_parse_error(
+    config_factory, make_block, fake_transport
+):
+    good = _payload(_record_dict())
+    transport = fake_transport(
+        _chat_response("не json"),
+        _chat_response(good),
+    )
+    extractor, events, _cfg = _extractor(config_factory)
+    extractor.cfg.retries = 1
+
+    reply = extractor.extract(_window(make_block), "B000042")
 
     assert len(reply.records) == 1
     assert extractor.calls == 2
-    assert len(extractor._client.chat_kwargs) == 2  # noqa: SLF001
+    assert len(transport.requests) == 2
     names = [event for event, _ in events.items]
     assert "model_parse_error" in names
     assert "model_call" in names
 
 
-def test_extract_raises_model_error_after_transport_failures(config_factory, make_block):
-    extractor, events = _extractor(config_factory, [_response("")])
-    extractor._client = _FakeClient([RuntimeError("boom")])  # noqa: SLF001
+def test_extract_raises_model_error_after_transport_failures(
+    config_factory, make_block, fake_transport
+):
+    fake_transport(RuntimeError("boom"))
+    extractor, events, _cfg = _extractor(config_factory)
+
     with pytest.raises(ModelError) as error:
-        extractor.extract([make_block("B000042", "центральный текст блока")], "B000042")
+        extractor.extract(_window(make_block), "B000042")
+
     assert "failed after 1 attempt" in str(error.value)
     assert [event for event, _ in events.items][-1] == "model_error"
 
 
-def test_extract_raises_parse_error_after_retries(config_factory, make_block):
-    extractor, _ = _extractor(config_factory, [_response("не json")])
+def test_extract_raises_parse_error_after_retries(
+    config_factory, make_block, fake_transport
+):
+    fake_transport(_chat_response("не json"))
+    extractor, _events, _cfg = _extractor(config_factory)
+
     with pytest.raises(ModelParseError):
-        extractor.extract([make_block("B000042", "центральный текст блока")], "B000042")
+        extractor.extract(_window(make_block), "B000042")
+
     assert extractor.calls == 1
 
 
-def test_repair_requires_at_least_one_record(config_factory, make_block):
-    extractor, _ = _extractor(config_factory, [_response('{"records": []}')])
+def test_repair_requires_at_least_one_record(
+    config_factory, make_block, fake_transport
+):
+    transport = fake_transport(_chat_response('{"records": []}'))
+    extractor, _events, _cfg = _extractor(config_factory)
     window = [make_block("B000042", "центральный текст")]
+
     with pytest.raises(ModelParseError):
         extractor.repair(
             window,
@@ -365,3 +712,4 @@ def test_repair_requires_at_least_one_record(config_factory, make_block):
             model_module.ModelRecord(label="факт", summary="s", text="t", block_id="B000042"),
             ["E_TEXT_SHORT: коротко"],
         )
+    assert len(transport.requests) == 1

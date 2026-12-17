@@ -29,8 +29,8 @@ class Config:
     state_file: Path | None = None  # default data_dir/"state.json"
     log_dir: Path | None = None  # default data_dir/"logs"
 
-    model: str = "qwen3.5:4b"
-    ollama_host: str = "http://127.0.0.1:11434"
+    model: str = ""
+    llm_url: str = "http://127.0.0.1:8080"
 
     target_tokens: int = 1000
     min_block_tokens: int = 600
@@ -38,7 +38,6 @@ class Config:
     chars_per_token: float = 3.3
     window: int = 2
 
-    num_ctx: int = 16384
     num_predict: int = 3072
     temperature: float = 0.0
     seed: int = 42
@@ -109,7 +108,8 @@ def parse_args(argv: list[str] | None = None) -> Config:
         prog="module_database_maker",
         description=(
             "Turn a folder of extracted textbook text (.md/.txt) into an append-only "
-            "JSONL journal of atomic knowledge records using a local Ollama model."
+            "JSONL journal of atomic knowledge records using a local llama.cpp "
+            "server (OpenAI-compatible HTTP API)."
         ),
     )
 
@@ -123,8 +123,17 @@ def parse_args(argv: list[str] | None = None) -> Config:
     parser.add_argument("--state-file", type=Path, default=None)
     parser.add_argument("--log-dir", type=Path, default=None)
 
-    parser.add_argument("--model", default=Config.model)
-    parser.add_argument("--ollama-host", default=Config.ollama_host)
+    parser.add_argument(
+        "--model",
+        default=Config.model,
+        help="optional override of the model id reported by the server "
+             "(default: use the first id from GET /v1/models)",
+    )
+    parser.add_argument(
+        "--llm-url",
+        default=Config.llm_url,
+        help="base URL of the llama.cpp server (default: http://127.0.0.1:8080)",
+    )
 
     parser.add_argument("--target-tokens", type=int, default=Config.target_tokens)
     parser.add_argument("--min-block-tokens", type=int, default=Config.min_block_tokens)
@@ -132,7 +141,6 @@ def parse_args(argv: list[str] | None = None) -> Config:
     parser.add_argument("--chars-per-token", type=float, default=Config.chars_per_token)
     parser.add_argument("--window", type=int, default=Config.window)
 
-    parser.add_argument("--num-ctx", type=int, default=Config.num_ctx)
     parser.add_argument("--num-predict", type=int, default=Config.num_predict)
     parser.add_argument("--temperature", type=float, default=Config.temperature)
     parser.add_argument("--seed", type=int, default=Config.seed)
@@ -186,13 +194,12 @@ def parse_args(argv: list[str] | None = None) -> Config:
         state_file=args.state_file,
         log_dir=args.log_dir,
         model=args.model,
-        ollama_host=args.ollama_host,
+        llm_url=args.llm_url,
         target_tokens=args.target_tokens,
         min_block_tokens=args.min_block_tokens,
         max_block_tokens=args.max_block_tokens,
         chars_per_token=args.chars_per_token,
         window=args.window,
-        num_ctx=args.num_ctx,
         num_predict=args.num_predict,
         temperature=args.temperature,
         seed=args.seed,

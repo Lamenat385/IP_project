@@ -1,8 +1,9 @@
 """Integration tests for the ``run.py`` CLI (CONTRACT 6.9).
 
 The real :class:`source.pipeline.Pipeline` is exercised end to end; only the
-Ollama client is replaced, by monkeypatching ``Extractor`` in
-``source.pipeline``.  Nothing here touches the network, Ollama or ``data/``.
+model client is replaced, by monkeypatching ``Extractor`` in
+``source.pipeline``.  Nothing here touches the network, the llama.cpp server or
+``data/``.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import pytest
 
 import run as run_module
 import source.pipeline as pipeline_module
+from source.config import parse_args
 from source.model import ModelError, ModelReply, ModelUnavailable
 from source.schema import ModelRecord
 
@@ -165,7 +167,7 @@ def test_model_unavailable_returns_two(tmp_path: Path, monkeypatch, capsys):
     extractor = install_extractor(monkeypatch, CliExtractor())
 
     def unavailable() -> None:
-        raise ModelUnavailable("cannot reach Ollama at http://127.0.0.1:11434")
+        raise ModelUnavailable("cannot reach llama.cpp server at http://127.0.0.1:8080")
 
     monkeypatch.setattr(extractor, "ensure_model", unavailable)
 
@@ -249,6 +251,36 @@ def test_retry_failed_alone_continues_and_returns_zero(
     assert '"failed_blocks": []' in state
     captured = capsys.readouterr()
     assert "log file:" in captured.out
+
+
+# --------------------------------------------------------------------------- #
+# CLI configuration for the llama.cpp server
+# --------------------------------------------------------------------------- #
+
+
+def test_parse_args_llama_cpp_defaults_and_overrides():
+    cfg = parse_args([])
+    assert cfg.model == ""
+    assert cfg.llm_url == "http://127.0.0.1:8080"
+    assert cfg.num_predict == 3072
+    assert cfg.think is False
+    assert not hasattr(cfg, "num_ctx")
+
+    custom = parse_args(
+        [
+            "--llm-url",
+            "http://127.0.0.1:9999/",
+            "--model",
+            "model.gguf",
+            "--think",
+        ]
+    )
+    assert custom.llm_url == "http://127.0.0.1:9999/"
+    assert custom.model == "model.gguf"
+    assert custom.think is True
+
+    with pytest.raises(SystemExit):
+        parse_args(["--num-ctx", "4096"])
 
 
 # --------------------------------------------------------------------------- #

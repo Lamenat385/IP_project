@@ -310,7 +310,7 @@ def test_state_store_round_trip(tmp_path: Path):
     state = {
         "version": 1,
         "run_id": "20261201_120000",
-        "model": "qwen3.5:4b",
+        "model": "model.gguf",
         "prompt_version": "1",
         "input_sha256": "a" * 64,
         "blocks_sha256": "b" * 64,

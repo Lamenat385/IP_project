@@ -1,8 +1,8 @@
 """Integration tests for the sequential extraction pipeline (CONTRACT 5.2/5.3, 6.8).
 
 Every test runs fully offline: a :class:`RecordingExtractor` stands in for the
-Ollama client, all paths point inside ``tmp_path`` and the source documents are
-tiny synthetic ``.md`` files (ASCII + Cyrillic) written by the fixture.
+llama.cpp client, all paths point inside ``tmp_path`` and the source documents
+are tiny synthetic ``.md`` files (ASCII + Cyrillic) written by the fixture.
 
 Three one-block documents give exactly three blocks, which keeps the journal
 ids, the ``state.json`` indices and the resume behaviour easy to assert.
@@ -1315,6 +1315,47 @@ def test_prompt_value_error_fails_the_block_and_keeps_the_run_alive(tmp_path: Pa
     state = read_state(cfg)
     assert state["failed_blocks"] == ["B000002"]
     assert state["finished"] is False
+
+
+class ResolvingExtractor(RecordingExtractor):
+    """RecordingExtractor whose ``ensure_model`` fills ``cfg.model`` like the real one."""
+
+    def __init__(self, cfg: Config, model: str = "server/model.gguf") -> None:
+        super().__init__()
+        self._cfg = cfg
+        self._resolved_model = model
+
+    def ensure_model(self) -> None:
+        super().ensure_model()
+        self._cfg.model = self._resolved_model
+
+
+def test_model_is_resolved_before_state_is_written_and_compared(tmp_path: Path):
+    cfg = make_config(tmp_path, model="")
+    first_pipeline = Pipeline(
+        cfg, logging.getLogger(LOGGER_NAME), None, "20261201_120000"
+    )
+    first_pipeline.extractor = ResolvingExtractor(cfg)
+
+    first_pipeline.run()
+
+    assert cfg.model == "server/model.gguf"
+    assert read_state(cfg)["model"] == "server/model.gguf"
+
+    # The user still passes no --model; resolving from the server before the
+    # resume compatibility check must reproduce the stored id.
+    resume_cfg = replace(cfg, model="", resume=True)
+    second_extractor = ResolvingExtractor(resume_cfg)
+    second_pipeline = Pipeline(
+        resume_cfg, logging.getLogger(LOGGER_NAME), None, "20261201_120001"
+    )
+    second_pipeline.extractor = second_extractor
+    summary = second_pipeline.run()
+
+    assert second_extractor.ensure_calls == 1
+    assert resume_cfg.model == "server/model.gguf"
+    assert summary.errors == 0
+    assert read_state(resume_cfg)["finished"] is True
 
 
 def test_a_prompt_failure_before_the_request_counts_no_model_call(tmp_path: Path):

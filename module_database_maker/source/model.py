@@ -1,9 +1,10 @@
-"""Ollama client wrapper: model availability, calls, retries and parsing.
+"""llama.cpp client: model discovery, HTTP calls, retries and parsing.
 
-Only stdlib plus the ``ollama`` package are used (CONTRACT 2).  The package is
-imported defensively: if it is missing the module still imports (so the rest of
-the module, and the tests, work without it) and ``ModelUnavailable`` is raised
-as soon as a call is attempted.
+Only the Python standard library is used.  The extractor talks to a running
+llama.cpp server through its OpenAI-compatible HTTP API: ``GET /v1/models``
+resolves the single loaded model and ``POST /v1/chat/completions`` asks for a
+strict JSON-schema answer.  Context size is a server-side setting and is not
+part of the request.
 """
 
 from __future__ import annotations
@@ -12,14 +13,11 @@ import json
 import logging
 import re
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
-
-try:  # pragma: no cover - depends on the environment
-    from ollama import Client
-except ImportError:  # pragma: no cover - ollama is a runtime dependency
-    Client = None  # type: ignore[assignment,misc]
 
 from .prompts import (
     RECORDS_SCHEMA,
@@ -42,9 +40,12 @@ _THINK_RE = re.compile(
 )
 _THINK_OPEN_RE = re.compile(re.escape(_THINK_OPEN) + r"\b[^>]*>", re.IGNORECASE)
 
+#: Hint shown when the server is unreachable.
+_START_HINT = "llama-server -m <model.gguf> --port 8080"
+
 
 class ModelUnavailable(RuntimeError):
-    """Ollama is unreachable or the configured model is not installed."""
+    """The llama.cpp server is unreachable or the configured model is not served."""
 
 
 class ModelError(RuntimeError):
@@ -85,7 +86,7 @@ def _json_spans(text: str) -> list[str]:
 
     String literals are respected, so a brace inside a JSON string does not
     break the scan.  Every balanced pair is recorded, not only roots: a payload
-    nested inside an earlier unclosed brace (``{"oops": ... [{"records": ...}]``)
+    nested inside an earlier unclosed brace (``{"oops": ... [{"records": ...}]}``)
     must still be offered to ``parse_response``.  Spans are ordered by their
     start position, longest first at the same start, so the outermost payload
     is tried before its inner parts.
@@ -232,38 +233,137 @@ def _as_int(value: Any) -> int | None:
         return None
 
 
+# --------------------------------------------------------------------------- #
+# HTTP transport (stdlib urllib)
+# --------------------------------------------------------------------------- #
+
+
+def _urlopen(request: urllib.request.Request, timeout: float) -> Any:
+    """Thin wrapper around :func:`urllib.request.urlopen` so tests can patch it."""
+
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
+def _unreachable(base_url: str, exc: BaseException) -> ModelUnavailable:
+    return ModelUnavailable(
+        f"cannot reach llama.cpp server at {base_url}; "
+        f"start it with: {_START_HINT} ({exc})"
+    )
+
+
+def _body_snippet(exc: urllib.error.HTTPError) -> str:
+    try:
+        raw = exc.read()
+    except Exception:  # noqa: BLE001 - a broken error body must not mask the error
+        raw = b""
+    if isinstance(raw, bytes):
+        text = raw.decode("utf-8", errors="replace")
+    else:
+        text = str(raw or "")
+    snippet = " ".join(text.split())
+    if len(snippet) > 300:
+        snippet = snippet[:300] + "..."
+    return snippet
+
+
+def _request_json(
+    base_url: str,
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None,
+    timeout: float,
+) -> Any:
+    """Send one JSON request and decode the JSON reply.
+
+    Connection-level failures raise :class:`ModelUnavailable`; HTTP 4xx/5xx and
+    malformed JSON replies raise :class:`ModelError` with a body snippet.
+    """
+
+    url = base_url.rstrip("/") + path
+    headers = {"Accept": "application/json"}
+    data: bytes | None = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+
+    try:
+        with _urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as exc:
+        snippet = _body_snippet(exc)
+        detail = f"HTTP {exc.code}"
+        if snippet:
+            detail = f"{detail}: {snippet}"
+        raise ModelError(
+            f"llama.cpp server at {base_url} returned {detail} "
+            f"for {method} {path}"
+        ) from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise _unreachable(base_url, exc) from exc
+
+    if isinstance(raw, bytes):
+        text = raw.decode("utf-8", errors="replace")
+    else:
+        text = str(raw)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        snippet = " ".join(text.split())[:300]
+        raise ModelError(
+            f"llama.cpp server at {base_url} returned invalid JSON "
+            f"for {method} {path}: {snippet!r}"
+        ) from exc
+
+
+def _model_ids(payload: Any) -> list[str]:
+    """Extract model ids from ``/v1/models`` responses in either known shape."""
+
+    candidates: list[Any] = []
+    if isinstance(payload, dict):
+        data = payload.get("data")
+        if isinstance(data, list):
+            candidates.extend(data)
+        models = payload.get("models")
+        if isinstance(models, list):
+            candidates.extend(models)
+    elif isinstance(payload, list):
+        candidates.extend(payload)
+
+    ids: list[str] = []
+    for item in candidates:
+        if isinstance(item, str):
+            value: Any = item
+        elif isinstance(item, dict):
+            value = item.get("id") or item.get("model") or item.get("name")
+        else:
+            value = (
+                getattr(item, "id", None)
+                or getattr(item, "model", None)
+                or getattr(item, "name", None)
+            )
+        if isinstance(value, str):
+            value = value.strip()
+            if value and value not in ids:
+                ids.append(value)
+    return ids
+
+
 class Extractor:
-    """Calls Ollama with the window prompt and returns parsed records."""
+    """Calls a llama.cpp server with the window prompt and returns parsed records."""
 
     def __init__(self, cfg: Config, logger: logging.Logger | None, events: Any) -> None:
         self.cfg = cfg
         self.logger = logger or logging.getLogger("dbmaker")
         self.events = events
-        self._client: Any = None
         self.calls = 0
         self.errors = 0
 
     # -- infrastructure ---------------------------------------------------
 
     @property
-    def client(self) -> Any:
-        if self._client is None:
-            if Client is None:
-                raise ModelUnavailable(
-                    "python package 'ollama' is not installed; "
-                    "run: pip install ollama"
-                )
-            try:
-                self._client = Client(
-                    host=self.cfg.ollama_host,
-                    timeout=self.cfg.request_timeout,
-                )
-            except Exception as exc:  # noqa: BLE001
-                raise ModelUnavailable(
-                    f"cannot create an Ollama client for "
-                    f"{self.cfg.ollama_host}: {exc!r}"
-                ) from exc
-        return self._client
+    def base_url(self) -> str:
+        return str(self.cfg.llm_url or "http://127.0.0.1:8080").rstrip("/")
 
     def _emit(self, event: str, **fields: object) -> None:
         emit = getattr(self.events, "emit", None)
@@ -275,85 +375,113 @@ class Extractor:
             self.logger.debug("event %s could not be emitted", event, exc_info=True)
 
     def ensure_model(self) -> None:
-        """Fail early with a helpful message when the model is missing."""
+        """Resolve ``cfg.model`` against ``/v1/models`` and fail early if unusable.
+
+        An empty ``cfg.model`` selects the first id reported by the server and
+        writes it back into ``cfg.model``; a non-empty value must be listed.
+        """
 
         try:
-            listing = self.client.list()
+            listing = _request_json(
+                self.base_url,
+                "GET",
+                "/v1/models",
+                None,
+                self.cfg.request_timeout,
+            )
         except ModelUnavailable:
             raise
-        except Exception as exc:  # noqa: BLE001
-            raise ModelUnavailable(
-                f"cannot reach Ollama at {self.cfg.ollama_host}: {exc!r}"
-            ) from exc
+        except ModelError as exc:
+            raise ModelUnavailable(str(exc)) from exc
 
-        names: set[str] = set()
-        models = _field(listing, "models")
-        if models is None and isinstance(listing, dict):
-            models = listing.get("models", [])
-        for model in models or []:
-            for attr in ("model", "name"):
-                value = _field(model, attr)
-                if value:
-                    value = str(value)
-                    names.add(value)
-                    if ":" in value:
-                        names.add(value.split(":", 1)[0])
-                    else:
-                        names.add(f"{value}:latest")
-
-        if self.cfg.model not in names:
+        available = _model_ids(listing)
+        if not available:
             raise ModelUnavailable(
-                f"model {self.cfg.model!r} not found in Ollama; "
-                f"run: ollama pull {self.cfg.model}"
+                f"llama.cpp server at {self.base_url} reports no model in "
+                f"/v1/models; load one with: {_START_HINT}"
             )
-        self.logger.info(
-            "Ollama model ready: %s (host=%s)", self.cfg.model, self.cfg.ollama_host
-        )
-        self._emit("model_ready", model=self.cfg.model, host=self.cfg.ollama_host)
+
+        configured = str(self.cfg.model or "").strip()
+        if not configured:
+            self.cfg.model = available[0]
+            self.logger.info(
+                "model resolved from llama.cpp server: %s (url=%s)",
+                self.cfg.model, self.base_url,
+            )
+        elif configured not in available:
+            listed = ", ".join(available)
+            raise ModelUnavailable(
+                f"model {configured!r} is not served by llama.cpp at "
+                f"{self.base_url}; available: {listed}"
+            )
+        else:
+            self.cfg.model = configured
+            self.logger.info(
+                "llama.cpp model ready: %s (url=%s)", configured, self.base_url
+            )
+        self._emit("model_ready", model=self.cfg.model, url=self.base_url)
 
     # -- calls ------------------------------------------------------------
 
     def _chat(self, user_prompt: str) -> ModelReply:
         started = time.perf_counter()
-        response = self.client.chat(
-            model=self.cfg.model,
-            messages=[
+        payload: dict[str, Any] = {
+            "model": self.cfg.model,
+            "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
             ],
-            format=RECORDS_SCHEMA,
-            think=bool(self.cfg.think),
-            options={
-                "temperature": self.cfg.temperature,
-                "seed": self.cfg.seed,
-                "num_ctx": self.cfg.num_ctx,
-                "num_predict": self.cfg.num_predict,
-                "top_p": 1.0,
+            "temperature": self.cfg.temperature,
+            "seed": self.cfg.seed,
+            "top_p": 1.0,
+            "max_tokens": self.cfg.num_predict,
+            "chat_template_kwargs": {"enable_thinking": bool(self.cfg.think)},
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "records",
+                    "strict": True,
+                    "schema": RECORDS_SCHEMA,
+                },
             },
+        }
+        response = _request_json(
+            self.base_url,
+            "POST",
+            "/v1/chat/completions",
+            payload,
+            self.cfg.request_timeout,
         )
         latency = time.perf_counter() - started
 
-        message = _field(response, "message")
+        choices = _field(response, "choices", [])
+        choice = choices[0] if isinstance(choices, list) and choices else {}
+        message = _field(choice, "message", {}) or {}
         content = _field(message, "content", "") or ""
-        thinking = _field(message, "thinking", "") or ""
+        reasoning = _field(message, "reasoning_content", "") or ""
         if not isinstance(content, str):
             content = str(content)
+        if not isinstance(reasoning, str):
+            reasoning = str(reasoning)
 
-        if not content.strip() and str(thinking).strip():
+        if not _strip_thinking(content).strip():
             # Seen with --think and a small --num-predict: the model spends the
             # whole budget on reasoning and never emits the JSON answer.
-            raise ModelParseError(
-                "model returned only reasoning text (thinking) and no answer; "
-                f"--think with --num-predict {self.cfg.num_predict} is too small "
-                "for this model - raise --num-predict or use --no-think"
-            )
+            reasoning_text = reasoning.strip() or content.strip()
+            if reasoning_text:
+                raise ModelParseError(
+                    "model returned only reasoning text (thinking) and no answer; "
+                    f"--think with --num-predict {self.cfg.num_predict} is too small "
+                    "for this model - raise --num-predict or use --no-think"
+                )
 
+        usage = _field(response, "usage", {}) or {}
         return ModelReply(
             records=parse_response(content),
             raw=content,
-            thinking=str(thinking),
-            prompt_tokens=_as_int(_field(response, "prompt_eval_count")),
-            eval_tokens=_as_int(_field(response, "eval_count")),
+            thinking=reasoning,
+            prompt_tokens=_as_int(_field(usage, "prompt_tokens")),
+            eval_tokens=_as_int(_field(usage, "completion_tokens")),
             latency_s=latency,
         )
 
@@ -421,6 +549,8 @@ class Extractor:
             f"{kind} failed after {attempts} attempt(s) for block {central_id}: "
             f"{last_error}"
         )
+        if isinstance(last_error, ModelUnavailable):
+            raise ModelUnavailable(message) from last_error
         if isinstance(last_error, ModelParseError):
             raise ModelParseError(message) from last_error
         raise ModelError(message) from last_error

@@ -1,8 +1,8 @@
 """Tests for the read-only review CLI (CONTRACT 6.10).
 
 The journal and the blocks file are written by hand in ``tmp_path``; ``review``
-must never call Ollama, never write anything and print a stable sample for a
-fixed seed.
+must never call the model server, never write anything and print a stable
+sample for a fixed seed.
 """
 
 from __future__ import annotations

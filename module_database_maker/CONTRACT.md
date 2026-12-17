@@ -15,8 +15,8 @@
 Реализовать модуль, который превращает папку с извлечённым текстом учебников
 (`.md`/`.txt` от `module_pdf2md`) в единый машиночитаемый журнал атомарных
 записей с маркировкой `факт` / `закон` / `умение` (числовое знание — тоже
-`факт`), обрабатывая блоки текста окном из пяти блоков через локальную
-Ollama-модель `qwen3.5:4b`.
+`факт`), обрабатывая блоки текста окном из пяти блоков через локальный
+llama.cpp сервер (OpenAI-совместимый HTTP API) с одной загруженной моделью.
 
 ## 2. Зафиксированные решения (не пересматривать)
 
@@ -25,13 +25,13 @@ Ollama-модель `qwen3.5:4b`.
 | Вход | папка (или несколько путей), **каждый документ обрабатывается отдельно** |
 | Порядок | файлы сортируются по имени; блоки нумеруются непрерывно по всей папке |
 | Граница документа | окно **никогда** не переходит из документа в документ |
-| `--no-think` | режим по умолчанию, `--think` — флаг для A/B |
+| `--no-think` | режим по умолчанию, `--think` — флаг для A/B (`chat_template_kwargs.enable_thinking`) |
 | Маркировки | строго `факт`, `закон`, `умение` (никаких синонимов); устаревшие метки `численный факт` и `факт/закон` больше не допустимы по решению заказчика от 2026-12-02 (см. §1): `численный факт` объединён с `факт` (числовое значение с объектом/единицей/условиями остаётся `факт`), `факт/закон` разделён на `факт` + `закон` |
 | Журнал | `journal.jsonl`, append-only, по одному JSON-объекту на строку |
 | Запись файлов | только программа; модель возвращает JSON и ничего не пишет |
 | Пункты TASK 49–52 | отсутствуют в задании (опечатка нумерации), не реализуем |
 | Артефакты | `data/` не коммитится |
-| Зависимости | `source/` — только stdlib + `ollama`; тесты — `pytest` |
+| Зависимости | `source/` — только stdlib (HTTP через `urllib`); тесты — `pytest` |
 
 ## 3. Файлы и владельцы
 
@@ -48,7 +48,7 @@ Ollama-модель `qwen3.5:4b`.
 | `source/pipeline.py` | pipeline | `Pipeline`, `RunSummary` |
 | `run.py` | pipeline | CLI-вход, коды возврата |
 | `review.py` | pipeline | ручная выборка записей (TASK 53) |
-| `tests/` | qa | pytest, без сети и без Ollama |
+| `tests/` | qa | pytest, без сети и без запущенного llama.cpp сервера |
 | `README.md` (модуля), корневой `README.md`, `AGENTS.md`, `.gitignore` | docs | документация |
 
 Никто не редактирует файлы чужой зоны. Общие файлы (`schema.py`,
@@ -128,7 +128,7 @@ Ollama-модель `qwen3.5:4b`.
 ### 5.3 `state.json`
 
 ```json
-{"version": 1, "run_id": "20261201_120000", "model": "qwen3.5:4b",
+{"version": 1, "run_id": "20261201_120000", "model": "<model id from /v1/models>",
  "prompt_version": "3", "input_sha256": "…", "blocks_sha256": "…",
  "options": {"target_tokens": 1000, "window": 2, "chars_per_token": 3.3,
              "grounding_min": 0.3, "verify_grounding": true},
@@ -164,8 +164,8 @@ class Config:
     state_file: Path | None = None       # default data_dir/"state.json"
     log_dir: Path | None = None          # default data_dir/"logs"
 
-    model: str = "qwen3.5:4b"
-    ollama_host: str = "http://127.0.0.1:11434"
+    model: str = ""                       # "" = взять id, который сообщает сервер
+    llm_url: str = "http://127.0.0.1:8080"
 
     target_tokens: int = 1000
     min_block_tokens: int = 600
@@ -173,7 +173,6 @@ class Config:
     chars_per_token: float = 3.3
     window: int = 2
 
-    num_ctx: int = 16384
     num_predict: int = 3072
     temperature: float = 0.0
     seed: int = 42
@@ -203,10 +202,13 @@ class Config:
 ```
 
 `parse_args(argv=None) -> Config` — argparse со всеми полями выше.
+`--model` — необязательное переопределение id, который сообщает сервер;
+пустое значение (по умолчанию) означает «взять первый id из `GET /v1/models`».
+Размер контекста задаётся при запуске llama.cpp сервера и в CLI отсутствует.
 Флаги: `--input` (repeatable), `--recursive`, `--data-dir`, `--blocks-file`,
-`--journal`, `--state-file`, `--log-dir`, `--model`, `--ollama-host`,
+`--journal`, `--state-file`, `--log-dir`, `--model`, `--llm-url`,
 `--target-tokens`, `--min-block-tokens`, `--max-block-tokens`,
-`--chars-per-token`, `--window`, `--num-ctx`, `--num-predict`, `--temperature`,
+`--chars-per-token`, `--window`, `--num-predict`, `--temperature`,
 `--seed`, `--think/--no-think`, `--request-timeout`, `--retries`,
 `--repair-attempts`, `--grounding-min`, `--verify-grounding/--no-verify-grounding`,
 `--max-summary-chars`, `--min-text-chars`, `--empty-streak-warn`, `--resume`,
@@ -323,7 +325,7 @@ SYSTEM_PROMPT: str
 def build_user_prompt(window: Sequence[Block], central_id: str) -> str: ...
 def build_repair_prompt(window: Sequence[Block], central_id: str,
                         invalid: ModelRecord, issues: Sequence[str]) -> str: ...
-RECORDS_SCHEMA: dict          # JSON schema для ollama `format=`
+RECORDS_SCHEMA: dict          # JSON schema для `response_format` json_schema
 ```
 
 Требования к системному промпту (дословно покрыть пункты TASK):
@@ -341,7 +343,7 @@ RECORDS_SCHEMA: dict          # JSON schema для ollama `format=`
   действие ученика, только при прямом указании/алгоритме/упражнении (26–29);
 - правило выбора между `факт` и `закон`: `закон` ставится только если в самой
   записи есть условие и следствие (или две величины и характер связи); при
-  сомнении выбирается `факт` — модель `qwen3.5:4b` иначе массово помечает
+  сомнении выбирается `факт` — без этого правила модель иначе массово помечает
   «законом» описания подходов, моделей и перечни;
 - полнота записи (22, 25, 27–28): у знания с числом — значение, объект/величина,
   единица и условия ровно как в блоке; у закона/правила условия и следствие
@@ -413,13 +415,29 @@ class Extractor:
                invalid: ModelRecord, issues: Sequence[str]) -> ModelReply: ...
 ```
 
-- `ensure_model` — как `module_searcher/source/relevance.py`: `client.list()`,
-  сравнение имён с/без тега, `ModelUnavailable("model 'qwen3.5:4b' not found;
-  run: ollama pull qwen3.5:4b")`.
-- `extract`: `client.chat(model, messages=[system,user], format=RECORDS_SCHEMA,
-  think=cfg.think, options={"temperature": cfg.temperature, "seed": cfg.seed,
-  "num_ctx": cfg.num_ctx, "num_predict": cfg.num_predict, "top_p": 1.0})`;
-  таймаут задаётся в `Client(host, timeout=...)`.
+- Клиент — только stdlib (`urllib.request`, `urllib.error`, `json`), без
+  сторонних пакетов. Базовый URL — `cfg.llm_url` (по умолчанию
+  `http://127.0.0.1:8080`); размер контекста задаётся при запуске сервера.
+- `ensure_model`: `GET {base}/v1/models` (форматы `{"data":[{"id": ...}]}` и
+  `{"models":[{"id"|"model"|"name": ...}]}`). Если `cfg.model` пуст — берётся
+  первый id из списка и записывается обратно в `cfg.model`; если задан —
+  проверяется, что он есть в списке, иначе `ModelUnavailable` с перечнем
+  доступных. Пустой список — тоже `ModelUnavailable`. Тексты ошибок
+  подсказывают запуск `llama-server -m <model.gguf> --port 8080`.
+- `extract`: `POST {base}/v1/chat/completions`, тело:
+  `{"model": cfg.model, "messages": [system, user], "temperature": cfg.temperature,
+  "seed": cfg.seed, "top_p": 1.0, "max_tokens": cfg.num_predict,
+  "chat_template_kwargs": {"enable_thinking": cfg.think},
+  "response_format": {"type": "json_schema", "json_schema": {"name": "records",
+  "strict": true, "schema": RECORDS_SCHEMA}}}`. Поля `think`/`options` не
+  отправляются. Таймаут — `cfg.request_timeout`.
+- Ошибки: отказ соединения / DNS / таймаут → `ModelUnavailable` с текстом
+  `cannot reach llama.cpp server at <url>; start it with: llama-server -m
+  <model.gguf> --port 8080`; HTTP 4xx/5xx → `ModelError` с кодом и сниппетом
+  тела ответа.
+- Ответ: `choices[0].message.content` — строка JSON; `choices[0].message
+  .reasoning_content` (если есть) попадает в `ModelReply.thinking`; токены —
+  `usage.prompt_tokens` / `usage.completion_tokens`.
 - До `cfg.retries + 1` попыток на транспортные ошибки и `ModelParseError`;
   каждая попытка — событие `model_call`/`model_error`/`model_parse_error`.
 - `parse_response`: снять ` thinking…`, ```json-обёртки, перебрать **все**
@@ -427,16 +445,13 @@ class Extractor:
   `{"records": [...]}` или список; битый кандидат не прерывает перебор, а
   запоминается как причина финального `ModelParseError`. Каждый элемент →
   `ModelRecord` (все 4 поля — непустые строки). Пустой массив — валидный ответ.
-- `--think` — экспериментальный флаг A/B: при `num_predict`, которого не
-  хватает на рассуждения плюс ответ, `message.content` приходит пустым.
-  `Extractor` распознаёт «только thinking» и сообщает в ошибке про
-  `--num-predict`/`--no-think`. Замер на `qwen3.5:4b` для 5 блоков:
-  `--no-think` — 46 записей, 0 починок, 0 отказов, 103 с; `--think` с
-  `num_predict=2048` — 0 записей, 5 упавших блоков; с `num_predict=8192` —
-  ~2 мин на вызов, JSON всё равно обрезан.
+- `--think` — экспериментальный флаг A/B: рассуждения могут съесть бюджет
+  `--num-predict`, и тогда `message.content` приходит пустым (рассуждение — в
+  `message.reasoning_content` или в inline `<think>`-тегах). `Extractor`
+  распознаёт «только thinking» и сообщает в ошибке про
+  `--num-predict`/`--no-think`.
 - `repair`: тот же вызов с `build_repair_prompt`, возвращает `ModelReply`;
   pipeline берёт `reply.records[0]`.
-- Токены: `prompt_eval_count`/`eval_count` из ответа Ollama, если есть.
 
 ### 6.7 `validation.py`
 
@@ -533,7 +548,11 @@ class Pipeline:
    предложением `--rebuild-blocks`/`--force`. Старый `blocks.json` без
    `input_paths`/`sha256` считается совместимым (проверка только по путям).
    `--dry-run` — только построить/загрузить блоки, вывести статистику и выйти.
-2. `Journal.load()`. `StateStore.load()`.
+2. `Extractor.ensure_model()` (кроме `--dry-run`) — до загрузки/записи state и
+   до проверки совместимости `--resume`: разрешает `cfg.model` из `/v1/models`
+   (пустой `cfg.model` заполняется id с сервера), чтобы в `state.json` и при
+   сравнении на возобновлении участвовал один и тот же id. Затем
+   `Journal.load()`. `StateStore.load()`.
 3. Совместимость возобновления: `model`, `prompt_version`, `input_sha256`,
    `blocks_sha256`, ключи options (`target_tokens`, `window`,
    `chars_per_token`, `grounding_min`, `verify_grounding`).
@@ -548,8 +567,7 @@ class Pipeline:
      журнал длиннее — предупреждение и работа с реальным числом записей.
    - `--force` → бэкап `journal.jsonl`/`state.json` в `data/backup_<ts>/`,
      очистка журнала и state, `next_index = 0`.
-4. `Extractor.ensure_model()` (кроме `--dry-run`).
-5. Цикл по блокам начиная с `next_index` (или по `failed_blocks` при
+4. Цикл по блокам начиная с `next_index` (или по `failed_blocks` при
    `--retry-failed`), не более `cfg.limit` блоков за запуск:
    - `window = window_for(blocks, i, cfg.window)`;
    - `reply = extractor.extract(window, block.id)`; при `ModelError` после
@@ -568,7 +586,7 @@ class Pipeline:
    - отклонённая → `records_rejected`, событие `record_rejected` с кодами;
    - после блока: обновить и сохранить `state.json` (формат 5.3),
      событие `block_done`.
-6. В конце: `journal.snapshot_json(data_dir/"journal.json")`,
+5. В конце: `journal.snapshot_json(data_dir/"journal.json")`,
    `summary.finished`, `elapsed_s`, событие `run_end`.
    `finished = (next_index >= len(blocks)) and not failed_blocks`. Если
    остались `failed_blocks`, лог перечисляет их, а `--resume` без других
@@ -604,7 +622,7 @@ CLI для TASK 53: `--journal`, `--blocks`, `--per-label N` (default 5),
 записей: id, summary, block_id, позицию, текст записи и текст центрального
 блока (по `char_start:char_end` из blocks.json). `--stats` — количество по
 меткам, min/median/max длины текста/описания, число записей на документ.
-Не требует Ollama и не меняет файлы. Отсутствующий или пустой журнал — код
+Не требует llama.cpp сервера и не меняет файлы. Отсутствующий или пустой журнал — код
 `1` и подсказка про `--journal` в обоих режимах (`--stats` и выборка).
 
 ## 7. Тесты (обязательный минимум)
@@ -633,7 +651,7 @@ python -m pytest -q
    журнал/state/summary, повторный `--resume` без дублей, repair-путь,
    `failed_blocks`, `--limit`, `--dry-run`.
 
-Тесты не ходят в сеть, не требуют Ollama, работают в `tmp_path`, не читают
+Тесты не ходят в сеть, не требуют запущенного llama.cpp сервера, работают в `tmp_path`, не читают
 `data/` и не пишут в репозиторий.
 
 ## 8. Документация (docs)
@@ -650,7 +668,7 @@ python -m pytest -q
 - `python -m pytest -q` — зелёный.
 - `python run.py --help` — без ошибок, все флаги.
 - `python run.py --dry-run --input <папка>` — строит блоки, печатает статистику.
-- `python run.py --limit 3` с Ollama и `qwen3.5:4b` — пишет журнал и state,
+- `python run.py --limit 3` с запущенным llama.cpp сервером — пишет журнал и state,
   повторный запуск с `--resume` продолжает без дублей.
 - `python review.py --per-label 2` — печатает записи с блоками.
 

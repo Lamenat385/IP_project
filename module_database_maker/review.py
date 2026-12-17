@@ -2,7 +2,7 @@
 
 ``review.py`` reads ``journal.jsonl`` and ``blocks.json`` and prints a handful
 of records per label together with the text of the block they came from.  It
-never calls Ollama and never writes anything: it is a read-only review tool.
+never calls the model server and never writes anything: it is a read-only review tool.
 
 Examples (from ``module_database_maker/``)::
 
@@ -40,7 +40,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description=(
             "Print a random sample of journal records per label together with "
             "the central block text they were extracted from. Read-only: no "
-            "Ollama calls, no file writes."
+            "model server calls, no file writes."
         ),
     )
     parser.add_argument(
