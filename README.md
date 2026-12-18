@@ -66,7 +66,12 @@ IP_project/
 │   ├── KB_CONTRACT.md          # спецификация дерева (схема, API, алгоритмы)
 │   ├── requirements.txt        # рантайм — только stdlib
 │   └── source/                 # config, blocks, prompts, model, validation, journal, pipeline, kb/
-├── module_tools/               # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
+├── module_tools/               # РЕАЛИЗОВАН: рекурсивный LLM-поиск по дереву знаний
+│   ├── search.py               # точка входа CLI: описание запроса → релевантные записи
+│   ├── README.md               # алгоритм, флаги, Python API
+│   ├── requirements.txt        # рантайм — только stdlib
+│   ├── requirements-dev.txt    # pytest
+│   └── source/tools/           # db, llm, prompts, search, cli
 ├── module_web/                 # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
 └── module_bench/               # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
 ```
@@ -216,13 +221,33 @@ python kb.py outline --db data\knowledge.db --depth 2
 
 ---
 
+## module_tools — рекурсивный LLM-поиск по дереву знаний
+
+Принимает словесное описание искомого и рекурсивно обходит семантическое
+дерево: на каждом узле LLM выбирает подходящие подтемы среди кандидатов, а в
+узлах с записями — релевантные записи. Результат — пачка записей с меткой,
+сводкой, полным текстом и путём от корня; есть `--trace` (ход поиска) и
+`--json`.
+
+```powershell
+cd module_tools
+pip install -r requirements-dev.txt   # pytest; runtime — только stdlib
+python search.py --db ..\module_database_maker\data\knowledge.db "как умножить две матрицы"
+python search.py --limit 5 --trace "правила де Моргана"
+```
+
+Нужен запущенный llama.cpp сервер (как для `module_database_maker`) и
+`knowledge.db`. Алгоритм, флаги и Python API (`search_knowledge`) — в
+[`module_tools/README.md`](module_tools/README.md).
+
+---
+
 ## Модули-заготовки
 
 Следующие модули сейчас содержат только пустой пакет `source/__init__.py` и
 пустой `requirements.txt` — реализация ещё не начата:
 
 - `module_learning/` — обучение/работа с моделью;
-- `module_tools/` — инструменты обращения LLM к графу конспекта;
 - `module_web/` — веб-интерфейс;
 - `module_bench/` — бенчмарки/сравнение моделей.
 

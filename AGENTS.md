@@ -15,8 +15,12 @@ virtualenv, test suite, linter, formatter, or CI. Do not invent commands.
   knowledge tree in SQLite (`kb.py`: `build`/`add`/`merge` + `outline`/`show`/
   `find`/`record`). Entrypoints `run.py`, `review.py` and `kb.py`; tree docs in
   `KB.md` and `KB_CONTRACT.md`.
-- `module_learning/`, `module_tools/`, `module_web/`, `module_bench/` — stubs
-  (only `source/__init__.py` + empty `requirements.txt`).
+- `module_tools/` — implemented: recursive LLM-guided search over the knowledge
+  tree (`search.py`): the model picks child topics and then leaf records for a
+  natural-language description. Runtime stdlib-only; tests offline. Docs in
+  `module_tools/README.md`.
+- `module_learning/`, `module_web/`, `module_bench/` — stubs (only
+  `source/__init__.py` + empty `requirements.txt`).
 
 Never commit `*.pdf`, `*.gguf`, `.venv/`, `.docling-cache/`, or generated
 `converted.md`/`converted.txt` (see `.gitignore`).
@@ -96,3 +100,25 @@ python kb.py outline --db data/knowledge.db --depth 2                    # no mo
   `journal.jsonl`/`state.json` and restarts.
 - Tests: `pip install -r requirements-dev.txt`, then `python -m pytest -q`
   (no network, no model server).
+
+## module_tools
+
+Run from inside `module_tools/`; plain `source/` package
+(`tests/conftest.py` adds the module root to `sys.path`), runtime stdlib-only.
+
+```powershell
+pip install -r requirements-dev.txt   # pytest for tests
+python search.py --db ..\module_database_maker\data\knowledge.db "как умножить две матрицы"
+python search.py --limit 5 --trace "правила де Моргана"   # needs llama-server on :8080
+python search.py --json "определение обратного отображения"
+```
+
+- Recursive LLM search: at each node the model picks child topics (`C1…`)
+  given the query description; at nodes with records it picks records
+  (`R1…`). Read-only against `knowledge.db`; no writes.
+- `--db` defaults to `../module_database_maker/data/knowledge.db`. Budgets:
+  `--limit`, `--max-children`, `--max-nodes`, `--max-llm-calls`, `--max-depth`.
+  `--trace` prints the decisions, `--json` emits hits + trace.
+- Python API: `source.tools.search_knowledge(db_path, query, llm, config=SearchConfig(...))`;
+  `source.tools.LLM` is the llama.cpp client (same protocol as the other modules).
+- Tests: `python -m pytest -q` (offline; fake LLM and temp DBs).
