@@ -40,13 +40,13 @@ export async function initJournalTab(root) {
         </div>
       </div>
       <div class="action-buttons">
-        <button type="button" class="btn" id="journal-run-cleanup">1. Очистить PDF</button>
-        <button type="button" class="btn" id="journal-run-journal">2. Сформировать журнал</button>
-        <button type="button" class="btn primary" id="journal-run-both">▶ Очистить → Сформировать журнал</button>
+        <button type="button" class="btn primary" id="journal-run-both">▶ Очистить и сформировать журнал</button>
+        <button type="button" class="btn" id="journal-run-cleanup">Только очистить PDF</button>
+        <button type="button" class="btn" id="journal-run-journal">Только сформировать журнал</button>
       </div>
       <p class="muted small action-hint">
-        «Очистить → Сформировать журнал» выполняет шаги подряд: выходной файл очистки автоматически становится входом журнала
-        (поле «Входные .md/.txt» журнала в этом режиме игнорируется). Для отдельного запуска журнала используйте кнопку «2».
+        В основном режиме выход очистки автоматически становится входом журнала — указывать текст вручную не нужно.
+        Отдельные кнопки — если нужен только один шаг.
       </p>
     </div>
     <div class="stats-strip" id="journal-overview-stats"></div>
@@ -81,13 +81,13 @@ export async function initJournalTab(root) {
         <div id="journal-form"><div class="loading">Загрузка настроек журнала…</div></div>
       </section>
     </div>
-    <section class="card">
-      <header class="card-head">
-        <h2>Журнал: подробности</h2>
+    <details class="card collapsible-card">
+      <summary class="collapsible-summary">
+        <span class="card-title-inline">Подробности журнала</span>
         <span class="badge" id="journal-records-badge">0</span>
-      </header>
-      <div id="journal-details"></div>
-    </section>`;
+      </summary>
+      <div id="journal-details" class="collapsible-body"></div>
+    </details>`;
 
   const $ = (selector) => root.querySelector(selector);
   const cleanupFormHost = $("#cleanup-form");
@@ -156,7 +156,7 @@ export async function initJournalTab(root) {
         <button type="button" class="chip-btn source-add" data-target="cleanup-inputs" data-path="${esc(dir.path)}"
           title="${esc(dir.path)}">+ PDF · ${esc(dir.display_path)} <span class="chip-count">${formatNumber(dir.count)}</span></button>`).join("");
       cleanupHintsHost.innerHTML = `
-        <div class="source-hints-title">Быстро добавить PDF в вход:</div>
+        <div class="source-hints-title">Добавить PDF из папки:</div>
         <div class="chip-row">${pdfButtons || `<span class="muted small">папки с PDF не найдены</span>`}</div>`;
     }
     if (journalCtrl) {
@@ -176,9 +176,9 @@ export async function initJournalTab(root) {
         <button type="button" class="chip-btn source-datadir" data-path="${esc(dir.path)}" title="${esc(dir.path)}">
           data-dir: ${esc(dir.display_path)}</button>`).join("");
       journalHintsHost.innerHTML = `
-        <div class="source-hints-title">Быстро добавить вход .md/.txt:</div>
+        <div class="source-hints-title">Добавить текст:</div>
         <div class="chip-row">${mdButtons}${fileButtons}${outputButton || `<span class="muted small">очистка ещё не настроена</span>`}</div>
-        <div class="source-hints-title">Рабочая папка (data-dir):</div>
+        <div class="source-hints-title">Рабочая папка:</div>
         <div class="chip-row">${dataButtons || `<span class="muted small">нет папок данных</span>`}</div>`;
     }
   }
@@ -195,13 +195,8 @@ export async function initJournalTab(root) {
       {
         label: "Записей в журнале",
         value: formatNumber(j.records || 0),
-        sub: `уникальных ${formatNumber(j.unique || 0)} · дублей ${formatNumber(j.duplicates || 0)}`,
+        sub: `${labelText} · дублей ${formatNumber(j.duplicates || 0)}`,
         tone: j.records ? "ok" : "",
-      },
-      {
-        label: "Метки",
-        value: `${formatPercent(j.records ? ((labels["факт"] || 0) / j.records) * 100 : 0, 0)} факт`,
-        sub: labelText,
       },
       {
         label: "Документы / блоки",

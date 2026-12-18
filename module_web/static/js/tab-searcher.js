@@ -2,14 +2,12 @@
 
 import {
   api,
-  debounce,
   emptyState,
   esc,
   formatBytes,
   formatDateTime,
   formatNumber,
   openModal,
-  statusBadge,
   toast,
 } from "./api.js";
 import { createFormController, mountPresetBar } from "./forms.js";
@@ -69,8 +67,8 @@ export async function initSearcherTab(root) {
         <section class="card">
           <header class="card-head">
             <div>
-              <h2>Настройки module_searcher</h2>
-              <p class="card-sub">Все параметры CLI; пресеты и сохранённые наборы</p>
+              <h2>Основные настройки</h2>
+              <p class="card-sub">Самое важное — остальное спрятано в «Дополнительных настройках»</p>
             </div>
           </header>
           <div id="searcher-presets"></div>
@@ -79,10 +77,10 @@ export async function initSearcherTab(root) {
       </div>
       <aside class="col-side">
         <section class="card run-card">
-          <header class="card-head"><h2>Запуск</h2></header>
+          <header class="card-head"><h2>Запуск поиска</h2></header>
           <div id="searcher-model-status" class="model-status"><span class="muted">Проверка модели…</span></div>
           <button type="button" class="btn primary big w-full" id="searcher-run">▶ Запустить поиск</button>
-          <p class="hint" id="searcher-run-hint">Темы сохраняются автоматически перед запуском. Остановить задание можно в блоке «Выполнение».</p>
+          <p class="hint" id="searcher-run-hint">Темы сохранятся автоматически. Лог и остановка — в блоке ниже.</p>
         </section>
         <section class="card">
           <header class="card-head"><h2>Выполнение</h2></header>
@@ -92,10 +90,13 @@ export async function initSearcherTab(root) {
           <header class="card-head"><h2>Скачанные PDF</h2><span class="badge" id="searcher-pdf-count">0</span></header>
           <div id="searcher-downloads"></div>
         </section>
-        <section class="card">
-          <header class="card-head"><h2>История запусков</h2></header>
-          <div id="searcher-runs"></div>
-        </section>
+        <details class="card collapsible-card" id="searcher-runs-card">
+          <summary class="collapsible-summary">
+            <span class="card-title-inline">История запусков</span>
+            <span class="badge" id="searcher-runs-count">0</span>
+          </summary>
+          <div id="searcher-runs" class="collapsible-body"></div>
+        </details>
       </aside>
     </div>`;
 
@@ -111,6 +112,7 @@ export async function initSearcherTab(root) {
   const statsEl = $("#searcher-stats");
   const downloadsEl = $("#searcher-downloads");
   const runsEl = $("#searcher-runs");
+  const runsCountEl = $("#searcher-runs-count");
   const pdfCountEl = $("#searcher-pdf-count");
   const modelStatusEl = $("#searcher-model-status");
   const runBtn = $("#searcher-run");
@@ -264,8 +266,9 @@ export async function initSearcherTab(root) {
 
   function renderRuns() {
     const runs = (overview && overview.runs) || [];
+    if (runsCountEl) runsCountEl.textContent = `${runs.length}`;
     if (!runs.length) {
-      runsEl.innerHTML = emptyState("Запусков ещё не было", "История появится после первого запуска module_searcher.");
+      runsEl.innerHTML = `<div class="muted small">Запусков ещё не было — история появится после первого поиска.</div>`;
       return;
     }
     runsEl.innerHTML = `<div class="run-list">${runs.slice(0, 8).map((run) => {

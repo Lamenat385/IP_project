@@ -111,14 +111,15 @@ def cleanup_schema() -> dict[str, Any]:
                             {"value": "txt", "label": "Текст (.txt)"},
                         ],
                     },
-                    {"key": "recursive", "label": "Рекурсивно по папкам", "type": "bool"},
+                    {"key": "recursive", "label": "Рекурсивно по папкам", "type": "bool", "advanced": True},
                     {
                         "key": "split",
                         "label": "Дополнительно сохранить по файлу на документ",
+                        "advanced": True,
                         "type": "bool",
                         "help": "Рядом с выходным файлом появятся <имя>.md/.txt.",
                     },
-                    {"key": "title", "label": "Заголовок итогового файла", "type": "text", "placeholder": "необязательно"},
+                    {"key": "title", "label": "Заголовок итогового файла", "type": "text", "placeholder": "необязательно", "advanced": True},
                 ],
             },
             {
@@ -138,20 +139,23 @@ def cleanup_schema() -> dict[str, Any]:
                     {
                         "key": "ocr_engine",
                         "label": "Движок OCR",
+                        "advanced": True,
                         "type": "select",
                         "options": [{"value": value, "label": value} for value in _OCR_ENGINES],
                     },
                     {
                         "key": "ocr_lang",
                         "label": "Языки OCR",
+                        "advanced": True,
                         "type": "text",
                         "placeholder": "ru, en",
                         "help": "Через запятую или пробел: ru, en (для easyocr/tesseract) или cyrillic (rapidocr).",
                     },
-                    {"key": "tables", "label": "Распознавать таблицы", "type": "bool"},
+                    {"key": "tables", "label": "Распознавать таблицы", "type": "bool", "advanced": True},
                     {
                         "key": "device",
                         "label": "Устройство",
+                        "advanced": True,
                         "type": "select",
                         "options": [{"value": value, "label": value} for value in _DEVICES],
                     },
@@ -164,6 +168,7 @@ def cleanup_schema() -> dict[str, Any]:
                     {
                         "key": "pages",
                         "label": "Диапазон страниц",
+                        "advanced": True,
                         "type": "text",
                         "placeholder": "1-20 или 5",
                         "help": "Пусто — все страницы.",
@@ -171,6 +176,7 @@ def cleanup_schema() -> dict[str, Any]:
                     {
                         "key": "cache_dir",
                         "label": "Папка кэша docling",
+                        "advanced": True,
                         "type": "path",
                         "nullable": True,
                         "placeholder": "пусто — без кэша",
@@ -187,16 +193,16 @@ def cleanup_schema() -> dict[str, Any]:
                         "type": "bool",
                         "help": "Выкл. = --no-clean (отключает все правила очистки).",
                     },
-                    {"key": "keep_headers_footers", "label": "Оставлять колонтитулы", "type": "bool"},
-                    {"key": "keep_repeated_lines", "label": "Оставлять повторяющиеся строки", "type": "bool"},
-                    {"key": "drop_toc", "label": "Удалять оглавление (TOC)", "type": "bool"},
-                    {"key": "dehyphenate", "label": "Склеивать переносы слов", "type": "bool"},
-                    {"key": "keep_page_numbers", "label": "Оставлять номера страниц", "type": "bool"},
-                    {"key": "keep_noise", "label": "Оставлять строки-шум", "type": "bool"},
-                    {"key": "keep_references", "label": "Оставлять список литературы", "type": "bool"},
-                    {"key": "collapse_whitespace", "label": "Схлопывать пробелы и пустые строки", "type": "bool"},
-                    {"key": "fix_symbols", "label": "Чинить символы (≠, ′, «» и HTML-сущности)", "type": "bool"},
-                    {"key": "sanitize_formulas", "label": "Чистить LaTeX-формулы", "type": "bool"},
+                    {"key": "keep_headers_footers", "advanced": True, "label": "Оставлять колонтитулы", "type": "bool"},
+                    {"key": "keep_repeated_lines", "advanced": True, "label": "Оставлять повторяющиеся строки", "type": "bool"},
+                    {"key": "drop_toc", "advanced": True, "label": "Удалять оглавление (TOC)", "type": "bool"},
+                    {"key": "dehyphenate", "advanced": True, "label": "Склеивать переносы слов", "type": "bool"},
+                    {"key": "keep_page_numbers", "advanced": True, "label": "Оставлять номера страниц", "type": "bool"},
+                    {"key": "keep_noise", "advanced": True, "label": "Оставлять строки-шум", "type": "bool"},
+                    {"key": "keep_references", "advanced": True, "label": "Оставлять список литературы", "type": "bool"},
+                    {"key": "collapse_whitespace", "advanced": True, "label": "Схлопывать пробелы и пустые строки", "type": "bool"},
+                    {"key": "fix_symbols", "advanced": True, "label": "Чинить символы (≠, ′, «» и HTML-сущности)", "type": "bool"},
+                    {"key": "sanitize_formulas", "advanced": True, "label": "Чистить LaTeX-формулы", "type": "bool"},
                 ],
             },
             {
@@ -452,7 +458,7 @@ def journal_schema() -> dict[str, Any]:
                         "type": "path",
                         "help": "Здесь лежат blocks.json, journal.jsonl, state.json и logs/ (если не переопределены ниже).",
                     },
-                    {"key": "recursive", "label": "Рекурсивно по папкам", "type": "bool"},
+                    {"key": "recursive", "label": "Рекурсивно по папкам", "type": "bool", "advanced": True},
                 ],
             },
             {
@@ -471,6 +477,7 @@ def journal_schema() -> dict[str, Any]:
             {
                 "id": "blocks",
                 "title": "Блоки текста",
+                "advanced": True,
                 "fields": [
                     {"key": "target_tokens", "label": "Целевой размер блока", "type": "int", "min": 100, "unit": "токенов"},
                     {"key": "min_block_tokens", "label": "Мин. размер блока", "type": "int", "min": 1, "unit": "токенов"},
@@ -488,6 +495,7 @@ def journal_schema() -> dict[str, Any]:
             {
                 "id": "generation",
                 "title": "Генерация",
+                "advanced": True,
                 "fields": [
                     {"key": "num_predict", "label": "Лимит токенов ответа", "type": "int", "min": 64, "unit": "токенов"},
                     {"key": "temperature", "label": "Temperature", "type": "float", "min": 0, "max": 2, "step": 0.1},
@@ -501,6 +509,7 @@ def journal_schema() -> dict[str, Any]:
             {
                 "id": "validation",
                 "title": "Валидация и grounding",
+                "advanced": True,
                 "fields": [
                     {
                         "key": "grounding_min",
@@ -524,23 +533,26 @@ def journal_schema() -> dict[str, Any]:
                     {
                         "key": "resume",
                         "label": "Продолжить существующий запуск (--resume)",
+                        "advanced": True,
                         "type": "bool",
                         "help": "Требует совпадения модели, версии промпта, входов и параметров нарезки/grounding.",
                     },
                     {
                         "key": "force",
                         "label": "Перезапустить с бэкапом (--force)",
+                        "advanced": True,
                         "type": "bool",
                         "help": "Старые journal/state копируются в data/backup_<ts>/.",
                     },
-                    {"key": "rebuild_blocks", "label": "Пересобрать blocks.json", "type": "bool"},
-                    {"key": "retry_failed", "label": "Повторить упавшие блоки", "type": "bool"},
+                    {"key": "rebuild_blocks", "advanced": True, "label": "Пересобрать blocks.json", "type": "bool"},
+                    {"key": "retry_failed", "advanced": True, "label": "Повторить упавшие блоки", "type": "bool"},
                     {
                         "key": "limit",
                         "label": "Лимит блоков",
                         "type": "int",
                         "min": 1,
                         "nullable": True,
+                        "advanced": True,
                         "placeholder": "без ограничения",
                     },
                     {
@@ -552,6 +564,7 @@ def journal_schema() -> dict[str, Any]:
                         "key": "log_level",
                         "label": "Уровень логирования",
                         "type": "select",
+                        "advanced": True,
                         "options": [{"value": value, "label": value} for value in _LOG_LEVELS],
                     },
                 ],

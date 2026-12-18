@@ -64,7 +64,8 @@ export class JobConsole {
 
   renderShell() {
     this.container.innerHTML = `
-      <div class="job-console">
+      <div class="job-console job-empty">
+        <div class="job-placeholder">Заданий пока не было — запустите действие, и здесь появится лог.</div>
         <div class="job-head">
           <div class="job-head-main">
             <span class="job-title">Задание</span>
@@ -86,10 +87,11 @@ export class JobConsole {
           <summary>Команда запуска</summary>
           <pre class="job-command-text"></pre>
         </details>
-        <pre class="job-log" aria-live="polite">Заданий пока не было.</pre>
+        <pre class="job-log" aria-live="polite"></pre>
         <div class="job-foot"></div>
       </div>`;
 
+    this.rootEl = this.container.querySelector(".job-console");
     this.labelEl = this.container.querySelector(".job-label");
     this.statusSlot = this.container.querySelector(".job-status-slot");
     this.elapsedEl = this.container.querySelector(".job-elapsed");
@@ -129,6 +131,11 @@ export class JobConsole {
     } else if (this.history.length) {
       this.historySelect.value = this.history[0].id;
     }
+    if (this.history.length) {
+      this.rootEl.classList.remove("job-empty");
+    } else if (!this.currentId) {
+      this.rootEl.classList.add("job-empty");
+    }
     if (autoSelect && !this.currentId && this.history.length) {
       const latest = this.history[0];
       this.selectJob(latest.id, { trackActive: ACTIVE.has(latest.status) });
@@ -139,11 +146,15 @@ export class JobConsole {
     if (!job || !job.id) return;
     this.currentId = job.id;
     this.job = job;
+    this.rootEl.classList.remove("job-empty");
+    this.renderJob({ ...job, log_tail: "" });
     this.pollToken += 1;
     const token = this.pollToken;
     if (ACTIVE.has(job.status)) {
       this.trackedActiveId = job.id;
       this.startPolling(job.id, token);
+    } else {
+      this.fetchOnce(job.id, token);
     }
     this.refreshHistory();
   }
@@ -222,6 +233,7 @@ export class JobConsole {
   }
 
   renderError(message) {
+    this.rootEl.classList.remove("job-empty");
     this.labelEl.textContent = "—";
     this.statusSlot.innerHTML = `<span class="badge badge-error">ошибка</span>`;
     this.elapsedEl.textContent = "";
@@ -233,6 +245,7 @@ export class JobConsole {
   renderJob(job) {
     if (!job) return;
     this.job = job;
+    this.rootEl.classList.remove("job-empty");
     const active = ACTIVE.has(job.status);
     this.labelEl.textContent = job.label || job.id;
     this.labelEl.title = `${job.id}${job.created_at ? ` · создано ${formatDateTime(job.created_at)}` : ""}`;

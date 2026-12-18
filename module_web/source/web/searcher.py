@@ -87,6 +87,7 @@ def schema() -> dict[str, Any]:
             {
                 "id": "paths",
                 "title": "Файлы и каталоги",
+                "advanced": True,
                 "fields": [
                     {
                         "key": "themes_file",
@@ -128,6 +129,7 @@ def schema() -> dict[str, Any]:
                     {
                         "key": "relevance_timeout",
                         "label": "Таймаут оценки",
+                        "advanced": True,
                         "type": "float",
                         "min": 1,
                         "step": 1,
@@ -136,6 +138,7 @@ def schema() -> dict[str, Any]:
                     {
                         "key": "relevance_retries",
                         "label": "Повторы оценки",
+                        "advanced": True,
                         "type": "int",
                         "min": 0,
                         "help": "Сколько раз повторить запрос к модели при ошибке.",
@@ -143,6 +146,7 @@ def schema() -> dict[str, Any]:
                     {
                         "key": "model_error_relevant",
                         "label": "Считать документ релевантным при ошибке модели",
+                        "advanced": True,
                         "type": "bool",
                         "help": "По умолчанию при ошибке модели документ отклоняется.",
                     },
@@ -155,12 +159,14 @@ def schema() -> dict[str, Any]:
                     {
                         "key": "region",
                         "label": "Регион",
+                        "advanced": True,
                         "type": "select",
                         "options": [{"value": value, "label": value} for value in _REGIONS],
                     },
                     {
                         "key": "safesearch",
                         "label": "Безопасный поиск",
+                        "advanced": True,
                         "type": "select",
                         "options": [
                             {"value": "on", "label": "on — строгий"},
@@ -168,11 +174,12 @@ def schema() -> dict[str, Any]:
                             {"value": "off", "label": "off — выключен"},
                         ],
                     },
-                    {"key": "batch_min", "label": "Мин. размер пачки", "type": "int", "min": 1},
-                    {"key": "batch_max", "label": "Макс. размер пачки", "type": "int", "min": 1},
+                    {"key": "batch_min", "label": "Мин. размер пачки", "type": "int", "min": 1, "advanced": True},
+                    {"key": "batch_max", "label": "Макс. размер пачки", "type": "int", "min": 1, "advanced": True},
                     {
                         "key": "batch_delay_min",
                         "label": "Пауза перед пачкой (мин)",
+                        "advanced": True,
                         "type": "float",
                         "min": 0,
                         "step": 0.5,
@@ -181,6 +188,7 @@ def schema() -> dict[str, Any]:
                     {
                         "key": "batch_delay_max",
                         "label": "Пауза перед пачкой (макс)",
+                        "advanced": True,
                         "type": "float",
                         "min": 0,
                         "step": 0.5,
@@ -201,12 +209,14 @@ def schema() -> dict[str, Any]:
                     {
                         "key": "max_search_pages",
                         "label": "Макс. страниц выдачи",
+                        "advanced": True,
                         "type": "int",
                         "min": 1,
                     },
                     {
                         "key": "search_timeout",
                         "label": "Таймаут поиска",
+                        "advanced": True,
                         "type": "float",
                         "min": 1,
                         "step": 1,
@@ -217,6 +227,7 @@ def schema() -> dict[str, Any]:
             {
                 "id": "download",
                 "title": "Скачивание PDF",
+                "advanced": True,
                 "fields": [
                     {
                         "key": "request_timeout",
@@ -283,7 +294,6 @@ def schema() -> dict[str, Any]:
             {
                 "id": "run",
                 "title": "Запуск и диагностика",
-                "advanced": True,
                 "fields": [
                     {
                         "key": "dry_run",
@@ -293,12 +303,14 @@ def schema() -> dict[str, Any]:
                     {
                         "key": "log_level",
                         "label": "Уровень логирования",
+                        "advanced": True,
                         "type": "select",
                         "options": [{"value": value, "label": value} for value in _LOG_LEVELS],
                     },
                     {
                         "key": "seed",
                         "label": "Seed",
+                        "advanced": True,
                         "type": "int",
                         "nullable": True,
                         "placeholder": "случайный",

@@ -1,4 +1,5 @@
-// Schema-driven settings forms and preset controls.
+// Schema-driven settings forms (essential fields + one collapsed "advanced"
+// section) and compact preset controls.
 
 import { api, esc, toast } from "./api.js";
 
@@ -21,9 +22,9 @@ function parseLines(text) {
 
 export function createFormController(container, schema, initialValues = null) {
   const values = { ...clone(schema.defaults), ...clone(initialValues || {}) };
-  const openGroups = new Set();
   const changeListeners = [];
   let controls = new Map();
+  let advancedOpen = false;
 
   function replaceValues(next) {
     const source = { ...clone(schema.defaults), ...clone(next || {}) };
@@ -43,10 +44,6 @@ export function createFormController(container, schema, initialValues = null) {
         console.error("form change listener failed", err);
       }
     }
-  }
-
-  function syncControls() {
-    for (const [key, sync] of controls.entries()) sync(values[key]);
   }
 
   function setValue(key, value, options = {}) {
@@ -144,40 +141,66 @@ export function createFormController(container, schema, initialValues = null) {
     return { wrap, input, sync };
   }
 
+  function buildGroup(group) {
+    const section = document.createElement("section");
+    section.className = "form-group";
+    section.dataset.group = group.id || "";
+    const head = document.createElement("div");
+    head.className = "form-group-head";
+    head.innerHTML = `<h4>${esc(group.title)}</h4>`;
+    section.appendChild(head);
+    const grid = document.createElement("div");
+    grid.className = "fields-grid";
+    for (const field of group.fields || []) {
+      const built = makeField(field);
+      controls.set(field.key, built.sync);
+      built.sync(values[field.key]);
+      grid.appendChild(built.wrap);
+    }
+    section.appendChild(grid);
+    return section;
+  }
+
   function render() {
     container.innerHTML = "";
     controls = new Map();
+    const basicGroups = [];
+    const advancedGroups = [];
     for (const group of schema.groups || []) {
-      const groupNode = document.createElement(group.advanced ? "details" : "section");
-      groupNode.className = `form-group${group.advanced ? " form-group-advanced" : ""}`;
-      groupNode.dataset.group = group.id || "";
-      if (group.advanced) {
-        if (openGroups.has(group.id)) groupNode.open = true;
-        groupNode.addEventListener("toggle", () => {
-          if (groupNode.open) openGroups.add(group.id);
-          else openGroups.delete(group.id);
-        });
-        const summary = document.createElement("summary");
-        summary.className = "form-group-summary";
-        summary.innerHTML = `<span>${esc(group.title)}</span><span class="summary-hint">развернуть</span>`;
-        groupNode.appendChild(summary);
-      } else {
-        const head = document.createElement("div");
-        head.className = "form-group-head";
-        head.innerHTML = `<h4>${esc(group.title)}</h4>`;
-        groupNode.appendChild(head);
-      }
-      const grid = document.createElement("div");
-      grid.className = "fields-grid";
+      const basicFields = [];
+      const advancedFields = [];
       for (const field of group.fields || []) {
-        const built = makeField(field);
-        controls.set(field.key, built.sync);
-        built.sync(values[field.key]);
-        grid.appendChild(built.wrap);
+        if (group.advanced || field.advanced) advancedFields.push(field);
+        else basicFields.push(field);
       }
-      groupNode.appendChild(grid);
-      container.appendChild(groupNode);
+      if (basicFields.length) basicGroups.push({ ...group, fields: basicFields });
+      if (advancedFields.length) advancedGroups.push({ ...group, fields: advancedFields });
     }
+
+    for (const group of basicGroups) {
+      container.appendChild(buildGroup(group));
+    }
+
+    if (advancedGroups.length) {
+      const count = advancedGroups.reduce((sum, group) => sum + group.fields.length, 0);
+      const details = document.createElement("details");
+      details.className = "form-advanced-panel";
+      details.open = advancedOpen;
+      details.addEventListener("toggle", () => { advancedOpen = details.open; });
+      const summary = document.createElement("summary");
+      summary.className = "advanced-summary";
+      summary.innerHTML = `<span>Дополнительные настройки</span><span class="summary-hint">${count} параметров</span>`;
+      details.appendChild(summary);
+      const content = document.createElement("div");
+      content.className = "form-advanced-content";
+      for (const group of advancedGroups) content.appendChild(buildGroup(group));
+      details.appendChild(content);
+      container.appendChild(details);
+    }
+  }
+
+  function syncAll() {
+    for (const [key, sync] of controls.entries()) sync(values[key]);
   }
 
   render();
@@ -205,7 +228,7 @@ export function createFormController(container, schema, initialValues = null) {
       for (const [key, value] of Object.entries(partial || {})) {
         if (key in values) values[key] = clone(value);
       }
-      syncControls();
+      syncAll();
     },
     onChange(listener) {
       changeListeners.push(listener);
@@ -221,44 +244,57 @@ export function createFormController(container, schema, initialValues = null) {
 }
 
 export function mountPresetBar(container, scope, schema, controller) {
+  const selectId = `preset-select-${scope}`;
   container.innerHTML = `
     <div class="preset-panel">
       <div class="preset-row">
-        <span class="preset-label">Пресеты</span>
-        ${(schema.presets || []).map((preset) => `
-          <button type="button" class="chip-btn" data-builtin="${esc(preset.id)}" title="${esc(preset.description || "")}">${esc(preset.label)}</button>
-        `).join("")}
-        <button type="button" class="chip-btn ghost-chip" data-reset="1" title="Вернуть значения по умолчанию">Сбросить</button>
-      </div>
-      <div class="preset-row preset-saved-row">
-        <select class="input input-sm preset-select" aria-label="Сохранённые пресеты">
-          <option value="">Сохранённые пресеты…</option>
+        <label class="preset-label" for="${esc(selectId)}">Пресет</label>
+        <select id="${esc(selectId)}" class="input input-sm preset-select">
+          <option value="">Выберите готовый набор…</option>
         </select>
-        <button type="button" class="btn small ghost preset-apply" disabled>Применить</button>
-        <span class="preset-sep"></span>
-        <input type="text" class="input input-sm preset-name" placeholder="Имя своего пресета" maxlength="80" aria-label="Имя пресета">
-        <button type="button" class="btn small ghost preset-save">Сохранить</button>
+        <button type="button" class="btn small ghost preset-save-toggle" title="Сохранить текущие настройки под своим именем">Сохранить свой</button>
         <button type="button" class="btn small ghost danger-text preset-delete hidden">Удалить</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn small ghost preset-reset" title="Вернуть значения по умолчанию">Сбросить</button>
+      </div>
+      <div class="preset-save-row hidden">
+        <input type="text" class="input input-sm preset-name" placeholder="Название пресета" maxlength="80" aria-label="Название пресета">
+        <button type="button" class="btn small primary preset-save-confirm">Сохранить</button>
+        <button type="button" class="btn small ghost preset-save-cancel">Отмена</button>
       </div>
     </div>`;
 
   const select = container.querySelector(".preset-select");
-  const applyBtn = container.querySelector(".preset-apply");
   const deleteBtn = container.querySelector(".preset-delete");
+  const saveToggle = container.querySelector(".preset-save-toggle");
+  const saveRow = container.querySelector(".preset-save-row");
   const nameInput = container.querySelector(".preset-name");
-  const saveBtn = container.querySelector(".preset-save");
+  const saveConfirm = container.querySelector(".preset-save-confirm");
+  const saveCancel = container.querySelector(".preset-save-cancel");
   let saved = {};
 
-  function updateSavedControls() {
-    const current = select.value;
-    select.innerHTML = `<option value="">Сохранённые пресеты…</option>` +
-      Object.keys(saved).sort((a, b) => a.localeCompare(b, "ru")).map((name) =>
-        `<option value="${esc(name)}">${esc(name)}</option>`
-      ).join("");
-    if (current && current in saved) select.value = current;
-    const hasSelection = Boolean(select.value);
-    applyBtn.disabled = !hasSelection;
-    deleteBtn.classList.toggle("hidden", !hasSelection);
+  function renderOptions(selected = "") {
+    const builtinOptions = (schema.presets || []).map((preset) =>
+      `<option value="builtin:${esc(preset.id)}">${esc(preset.label)}</option>`
+    ).join("");
+    const savedNames = Object.keys(saved).sort((a, b) => a.localeCompare(b, "ru"));
+    const savedOptions = savedNames.map((name) =>
+      `<option value="saved:${esc(name)}">${esc(name)}</option>`
+    ).join("");
+    select.innerHTML = `
+      <option value="">Выберите готовый набор…</option>
+      <optgroup label="Встроенные">${builtinOptions}</optgroup>
+      ${savedNames.length ? `<optgroup label="Мои пресеты">${savedOptions}</optgroup>` : ""}`;
+    if (selected && [...select.options].some((option) => option.value === selected)) {
+      select.value = selected;
+    } else {
+      select.value = selected || "";
+    }
+    updateDelete();
+  }
+
+  function updateDelete() {
+    deleteBtn.classList.toggle("hidden", !select.value.startsWith("saved:"));
   }
 
   async function loadSaved() {
@@ -269,74 +305,104 @@ export function mountPresetBar(container, scope, schema, controller) {
       saved = {};
       console.warn("preset load failed", err);
     }
-    updateSavedControls();
+    renderOptions("");
   }
 
-  container.addEventListener("click", async (event) => {
-    const builtinBtn = event.target.closest("[data-builtin]");
-    if (builtinBtn) {
-      const preset = (schema.presets || []).find((item) => item.id === builtinBtn.dataset.builtin);
+  function openSaveRow() {
+    saveRow.classList.remove("hidden");
+    saveToggle.classList.add("hidden");
+    nameInput.value = "";
+    nameInput.focus();
+  }
+
+  function closeSaveRow() {
+    saveRow.classList.add("hidden");
+    saveToggle.classList.remove("hidden");
+  }
+
+  select.addEventListener("change", () => {
+    const value = select.value;
+    updateDelete();
+    if (value.startsWith("builtin:")) {
+      const id = value.slice("builtin:".length);
+      const preset = (schema.presets || []).find((item) => item.id === id);
       if (preset) {
         controller.applyPreset(preset.values || {});
-        toast(`Применён пресет «${preset.label}»`, "info", 2200);
+        toast(`Применён пресет «${preset.label}»`, "info", 2000);
       }
-      return;
-    }
-    if (event.target.closest("[data-reset]")) {
-      controller.reset();
-      toast("Настройки сброшены к значениям по умолчанию", "info", 2200);
-      return;
-    }
-    if (event.target.closest(".preset-save")) {
-      const name = nameInput.value.trim();
-      if (!name) {
-        toast("Укажите имя пресета", "error");
-        nameInput.focus();
-        return;
-      }
-      try {
-        const data = await api("POST", "/api/presets", {
-          scope,
-          name,
-          values: controller.snapshot(),
-        });
-        saved = data.presets || {};
-        select.value = name;
-        updateSavedControls();
-        toast(`Пресет «${name}» сохранён`, "success");
-      } catch (err) {
-        toast(err.message, "error");
-      }
-      return;
-    }
-    if (event.target.closest(".preset-apply")) {
-      const name = select.value;
-      if (name && saved[name]) {
+    } else if (value.startsWith("saved:")) {
+      const name = value.slice("saved:".length);
+      if (saved[name]) {
         controller.applyPreset(saved[name]);
-        toast(`Применён пресет «${name}»`, "info", 2200);
-      }
-      return;
-    }
-    if (event.target.closest(".preset-delete")) {
-      const name = select.value;
-      if (!name) return;
-      if (!window.confirm(`Удалить сохранённый пресет «${name}»?`)) return;
-      try {
-        const data = await api(
-          "DELETE",
-          `/api/presets?scope=${encodeURIComponent(scope)}&name=${encodeURIComponent(name)}`
-        );
-        saved = data.presets || {};
-        select.value = "";
-        updateSavedControls();
-        toast(`Пресет «${name}» удалён`, "info");
-      } catch (err) {
-        toast(err.message, "error");
+        toast(`Применён пресет «${name}»`, "info", 2000);
       }
     }
   });
 
-  select.addEventListener("change", updateSavedControls);
+  saveToggle.addEventListener("click", openSaveRow);
+  saveCancel.addEventListener("click", closeSaveRow);
+  nameInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      saveConfirm.click();
+    } else if (event.key === "Escape") {
+      closeSaveRow();
+    }
+  });
+  saveConfirm.addEventListener("click", async () => {
+    const name = nameInput.value.trim();
+    if (!name) {
+      toast("Укажите название пресета", "error");
+      nameInput.focus();
+      return;
+    }
+    try {
+      const data = await api("POST", "/api/presets", {
+        scope,
+        name,
+        values: controller.snapshot(),
+      });
+      saved = data.presets || {};
+      renderOptions(`saved:${name}`);
+      closeSaveRow();
+      toast(`Пресет «${name}» сохранён`, "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  deleteBtn.addEventListener("click", async () => {
+    if (!select.value.startsWith("saved:")) return;
+    const name = select.value.slice("saved:".length);
+    if (!window.confirm(`Удалить сохранённый пресет «${name}»?`)) return;
+    try {
+      const data = await api(
+        "DELETE",
+        `/api/presets?scope=${encodeURIComponent(scope)}&name=${encodeURIComponent(name)}`
+      );
+      saved = data.presets || {};
+      renderOptions("");
+      toast(`Пресет «${name}» удалён`, "info");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  container.querySelector(".preset-reset").addEventListener("click", () => {
+    controller.reset();
+    select.value = "";
+    updateDelete();
+    toast("Настройки сброшены к значениям по умолчанию", "info", 2000);
+  });
+
+  // Editing any field manually means the selected preset no longer matches.
+  controller.onChange(() => {
+    if (select.value) {
+      select.value = "";
+      updateDelete();
+    }
+  });
+
   loadSaved();
   return { reload: loadSaved };
 }
