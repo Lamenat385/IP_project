@@ -23,8 +23,7 @@ module_pdf2md/nikolskiy._matan_1.md
 # module_database_maker generated data (journal, blocks, logs)
 module_database_maker/data/
 
-# module_knowledge_tree generated databases (local, not committed)
-module_knowledge_tree/data/
+# generated knowledge-tree databases (local, not committed)
 *.db
 *.db-wal
 *.db-shm

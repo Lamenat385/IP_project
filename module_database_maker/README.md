@@ -9,7 +9,11 @@
 (`факт` — определения, утверждения, свойства, классификация, состав и понятия,
 а также числа, даты и доли; `закон` — правила, закономерности,
 причинно-следственные связи и формулы; при сомнении модель ставит `факт`).
-Полная спецификация форматов и границ модуля — в
+Поверх журнала этот же модуль строит семантическое дерево знаний (`kb.py`,
+`build`/`add`/`merge` и команды чтения для агента); его описание — в
+[`KB.md`](KB.md), спецификация — в [`KB_CONTRACT.md`](KB_CONTRACT.md).
+
+Полная спецификация форматов и границ журнальной части модуля — в
 [`CONTRACT.md`](CONTRACT.md).
 
 ## Установка и запуск
@@ -241,7 +245,33 @@ python -m pytest -q
 ```
 
 Тесты не ходят в сеть, не требуют запущенного llama.cpp сервера и работают во
-временных папках.
+временных папках. Здесь же лежат офлайн-тесты семантического дерева
+(`tests/test_kb_*.py`).
+
+## Семантическое дерево знаний (`kb.py`)
+
+Помимо журнала, модуль умеет строить из него иерархическую базу знаний —
+семантическое дерево в одном файле SQLite (`data/knowledge.db`). Подсистема
+живёт в этом же модуле: `kb.py` (CLI), `source/kb/`, `KB_CONTRACT.md` и
+`KB.md` с подробным описанием.
+
+```powershell
+python kb.py build --journal data\journal.jsonl --db data\knowledge.db
+python kb.py add   --db data\knowledge.db --journal data\other.jsonl
+python kb.py merge --a data\a.db --b data\b.db --out data\combined.db
+
+python kb.py outline --db data\knowledge.db --depth 2
+python kb.py show    --db data\knowledge.db 3
+python kb.py find    --db data\knowledge.db "обратная матрица" --label закон
+python kb.py record  --db data\knowledge.db <uid>
+python kb.py path    --db data\knowledge.db <uid>
+python kb.py stats   --db data\knowledge.db
+python kb.py check   --db data\knowledge.db
+```
+
+`build`/`add`/`merge` используют тот же llama.cpp сервер (`--llm-url`), что и
+`run.py`; команды чтения работают без модели. Подробности, флаги и формат БД —
+в [`KB.md`](KB.md), спецификация — в [`KB_CONTRACT.md`](KB_CONTRACT.md).
 
 ## Ограничения и диагностика
 

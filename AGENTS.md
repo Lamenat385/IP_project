@@ -11,8 +11,10 @@ virtualenv, test suite, linter, formatter, or CI. Do not invent commands.
 - `module_pdf2md/` — implemented: PDF → one cleaned `.md`/`.txt` (`docconvert`).
 - `module_database_maker/` — implemented: extracted textbook text → append-only
   `journal.jsonl` of atomic records via a local llama.cpp server
-  (OpenAI-compatible HTTP API at `http://127.0.0.1:8080`). Entrypoints
-  `run.py` and `review.py`.
+  (OpenAI-compatible HTTP API at `http://127.0.0.1:8080`), plus a semantic
+  knowledge tree in SQLite (`kb.py`: `build`/`add`/`merge` + `outline`/`show`/
+  `find`/`record`). Entrypoints `run.py`, `review.py` and `kb.py`; tree docs in
+  `KB.md` and `KB_CONTRACT.md`.
 - `module_learning/`, `module_tools/`, `module_web/`, `module_bench/` — stubs
   (only `source/__init__.py` + empty `requirements.txt`).
 
@@ -76,6 +78,9 @@ pip install -r requirements-dev.txt   # runtime is stdlib-only; pytest for tests
 python run.py --dry-run --input data/input
 python run.py --input data/input --limit 3   # needs llama-server on :8080
 python review.py --per-label 2  # manual quality sample, no model calls
+python kb.py --help              # semantic tree in SQLite: build/add/merge + read commands
+python kb.py build --journal data/journal.jsonl --db data/knowledge.db   # needs llama-server
+python kb.py outline --db data/knowledge.db --depth 2                    # no model calls
 ```
 
 - `CONTRACT.md` is the frozen spec; `source/schema.py` is the shared vocabulary

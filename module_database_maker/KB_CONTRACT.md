@@ -1,8 +1,8 @@
-# Контракт модуля `module_knowledge_tree`
+# Контракт подсистемы семантического дерева (`kb.py`) модуля `module_database_maker`
 
-Модуль строит **семантическое дерево** из атомарных записей журнала
-(`journal.jsonl` модуля `module_database_maker`) и хранит его в одном файле
-SQLite. Дерево нужно агенту для навигации: узел → подтемы → записи.
+Подсистема строит **семантическое дерево** из атомарных записей журнала
+(`data/journal.jsonl` этого же модуля) и хранит его в одном файле SQLite.
+Дерево нужно агенту для навигации: узел → подтемы → записи.
 
 Три операции над БД (вариант B — семантическое дерево):
 
@@ -13,10 +13,10 @@ SQLite. Дерево нужно агенту для навигации: узел
 Плюс команды чтения для агента: `outline`, `show`, `find`, `record`, `path`,
 `stats`, `check`.
 
-Модуль самодостаточный (stdlib-only runtime: `sqlite3`, `urllib`, `argparse`),
-в `module_tools` ничего не подключается. LLM — локальный llama.cpp сервер с
-OpenAI-совместимым API (`http://127.0.0.1:8080` по умолчанию, как в
-`module_database_maker`).
+Подсистема самодостаточная (stdlib-only runtime: `sqlite3`, `urllib`,
+`argparse`), в `module_tools` ничего не подключается. LLM — локальный
+llama.cpp сервер с OpenAI-совместимым API (`http://127.0.0.1:8080` по
+умолчанию, тот же, что использует журнал).
 
 ## 1. Инварианты и идентичность
 
@@ -319,7 +319,7 @@ class CachedLLM:
 def prompt_hash(*, model: str, system: str, user: str, schema: dict, name: str = "result") -> str
 ```
 
-- Транспорт — `urllib.request` как в `module_database_maker/source/model.py`
+- Транспорт — `urllib.request` как в `source/model.py`
   (`_urlopen(request, timeout)` — module-level функция для monkeypatch в тестах).
 - `chat_json`: POST `/v1/chat/completions`; payload: `model`, `messages`
   (`system`/`user`), `temperature`, `seed`, `top_p: 1.0`, `max_tokens`,
@@ -651,5 +651,6 @@ CLI (коды выхода, `--json`, `find`, `show`, `record`, `stats`, `check`
 Python 3.11+ (в проекте 3.14), `from __future__ import annotations`, типы,
 dataclasses, docstrings. Runtime — только stdlib. Логи — `logging`, не print
 (кроме CLI-вывода). Никаких сетевых вызовов вне `llm.py`. Не менять файлы
-`module_database_maker/`, `module_pdf2md/`, `module_searcher/` и заглушки
-`module_tools/`, `module_learning/`, `module_bench/`, `module_web/`.
+вне `kb.py`, `source/kb/` и `tests/test_kb_*.py` (журнальная часть модуля и
+другие модули — `module_pdf2md`, `module_searcher`, заглушки `module_tools`,
+`module_learning`, `module_bench`, `module_web` — не трогаются).

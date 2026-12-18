@@ -1,10 +1,10 @@
-# module_knowledge_tree
+# Семантическое дерево знаний (`kb.py`)
 
-Превращает плоский журнал атомарных записей
-(`module_database_maker/data/journal.jsonl`) в **семантическое дерево** и хранит
-его в одном файле SQLite. По дереву агент спускается от темы к подтеме и к
-записям; для быстрого старта есть полнотекстовый поиск по узлам и записям
-(FTS5, без эмбеддингов).
+Подсистема модуля `module_database_maker`: превращает плоский журнал атомарных
+записей (`data/journal.jsonl`) в **семантическое дерево** и хранит его в одном
+файле SQLite. По дереву агент спускается от темы к подтеме и к записям; для
+быстрого старта есть полнотекстовый поиск по узлам и записям (FTS5, без
+эмбеддингов).
 
 Три операции над БД:
 
@@ -17,7 +17,8 @@
 Плюс команды чтения для агента: `outline`, `show`, `find`, `record`, `path`,
 `stats`, `check`.
 
-Полная спецификация форматов, API и алгоритмов — в [`CONTRACT.md`](CONTRACT.md).
+Полная спецификация форматов, API и алгоритмов — в
+[`KB_CONTRACT.md`](KB_CONTRACT.md).
 
 ## Установка
 
@@ -26,9 +27,7 @@ Runtime — только стандартная библиотека (`sqlite3`,
 OpenAI-совместимым API:
 
 ```powershell
-cd module_knowledge_tree
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+cd module_database_maker
 pip install -r requirements-dev.txt   # pytest для тестов; runtime-зависимостей нет
 
 # в отдельном терминале
@@ -41,11 +40,11 @@ llama-server -m model.gguf --port 8080
 
 ## Быстрый старт
 
-Все команды выполняются из каталога `module_knowledge_tree/`.
+Все команды выполняются из каталога `module_database_maker/`.
 
 ```powershell
-# 1. Новая БД из журнала (журнал — из соседнего модуля)
-python kb.py build --journal ..\module_database_maker\data\journal.jsonl --db data\knowledge.db
+# 1. Новая БД из журнала (журнал создаёт run.py этого же модуля)
+python kb.py build --journal data\journal.jsonl --db data\knowledge.db
 
 # 2. Что получилось
 python kb.py outline --db data\knowledge.db --depth 2
@@ -193,39 +192,32 @@ python kb.py merge --a data\a.db --b data\b.db --out data\combined.db
 Офлайн, без сети и без llama.cpp (LLM подменяется фейком):
 
 ```powershell
-cd module_knowledge_tree
+cd module_database_maker
 pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-В репозитории тесты также запускаются через venv соседнего модуля:
+Тесты дерева лежат рядом с тестами журнала (`tests/test_kb_*.py`) и
+запускаются одной командой `python -m pytest -q` из каталога модуля.
 
-```powershell
-C:\Some_Projects\IP_project\module_database_maker\.venv\Scripts\python.exe -m pytest -q
-```
-
-## Структура модуля
+## Структура подсистемы
 
 ```
-module_knowledge_tree/
-├── kb.py                     # точка входа CLI
-├── CONTRACT.md               # спецификация (схема, API, алгоритмы)
-├── README.md
-├── requirements.txt          # runtime: stdlib only
-├── requirements-dev.txt      # pytest
-├── source/
-│   ├── __init__.py
-│   └── kb/
-│       ├── schema.py         # LABELS, uid, нормализация, Unit
-│       ├── store.py          # SQLite: схема, узлы, записи, FTS, кэш
-│       ├── importer.py       # потоковый импорт journal.jsonl
-│       ├── units.py          # группировка записей в единицы классификации
-│       ├── llm.py            # клиент llama.cpp (OpenAI HTTP), кэш, повторы
-│       ├── prompts.py        # промпты и строгие JSON-схемы
-│       ├── build.py          # build: темы → классификация → дробление → сводки
-│       ├── merge.py          # add и merge: слияние деревьев и дедупликация
-│       └── cli.py            # argparse, команды и вывод
-└── tests/                    # офлайн-тесты pytest
+module_database_maker/
+├── kb.py                     # точка входа CLI дерева
+├── KB.md                     # этот файл
+├── KB_CONTRACT.md            # спецификация дерева (схема, API, алгоритмы)
+├── source/kb/
+│   ├── schema.py             # LABELS, uid, нормализация, Unit
+│   ├── store.py              # SQLite: схема, узлы, записи, FTS, кэш
+│   ├── importer.py           # потоковый импорт journal.jsonl
+│   ├── units.py              # группировка записей в единицы классификации
+│   ├── llm.py                # клиент llama.cpp (OpenAI HTTP), кэш, повторы
+│   ├── prompts.py            # промпты и строгие JSON-схемы
+│   ├── build.py              # build: темы → классификация → дробление → сводки
+│   ├── merge.py              # add и merge: слияние деревьев и дедупликация
+│   └── cli.py                # argparse, команды и вывод
+└── tests/test_kb_*.py        # офлайн-тесты pytest дерева
 ```
 
 ## Ограничения

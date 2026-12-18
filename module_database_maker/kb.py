@@ -1,6 +1,6 @@
 """Module entrypoint for the knowledge tree CLI.
 
-Run from the module directory (``module_knowledge_tree``)::
+Run from the module directory (``module_database_maker``)::
 
     python kb.py --help
 """

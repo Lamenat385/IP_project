@@ -57,12 +57,15 @@ IP_project/
 │   ├── requirements.txt        # пуст
 │   └── source/__init__.py
 │
-├── module_database_maker/      # РЕАЛИЗОВАН: текст → журнал атомарных записей (JSONL)
+├── module_database_maker/      # РЕАЛИЗОВАН: текст → журнал (JSONL) → семантическое дерево (SQLite)
 │   ├── run.py                  # точка входа: блоки → окно → модель → журнал
 │   ├── review.py               # ручная выборка записей по меткам (TASK 53)
-│   ├── CONTRACT.md             # зафиксированная спецификация форматов
+│   ├── kb.py                   # точка входа: дерево знаний (build/add/merge + чтение)
+│   ├── CONTRACT.md             # зафиксированная спецификация журнала
+│   ├── KB.md                   # описание семантического дерева и CLI kb.py
+│   ├── KB_CONTRACT.md          # спецификация дерева (схема, API, алгоритмы)
 │   ├── requirements.txt        # рантайм — только stdlib
-│   └── source/                 # config, blocks, prompts, model, validation, journal, pipeline
+│   └── source/                 # config, blocks, prompts, model, validation, journal, pipeline, kb/
 ├── module_tools/               # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
 ├── module_web/                 # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
 └── module_bench/               # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
@@ -180,7 +183,7 @@ pip install -e .
 
 ---
 
-## module_database_maker — журнал атомарных записей
+## module_database_maker — журнал атомарных записей и дерево знаний
 
 Превращает папку с текстом учебников (`.md`/`.txt` от `module_pdf2md`) в
 `journal.jsonl` — машиночитаемый журнал атомарных записей с метками
@@ -197,8 +200,19 @@ llama-server -m model.gguf --port 8080
 python run.py --input data/input
 ```
 
-Подробности (все флаги, форматы `data/`, resume/force, `review.py`, тесты) —
-в [`module_database_maker/README.md`](module_database_maker/README.md).
+Поверх журнала этот же модуль строит семантическое дерево знаний в SQLite:
+`kb.py build` создаёт БД из журнала, `kb.py add`/`merge` дополняют и сливают
+БД, `outline`/`show`/`find`/`record` читают дерево для агента (без модели).
+
+```powershell
+python kb.py build --journal data\journal.jsonl --db data\knowledge.db
+python kb.py outline --db data\knowledge.db --depth 2
+```
+
+Подробности (все флаги, форматы `data/`, resume/force, `review.py`, дерево
+знаний) — в [`module_database_maker/README.md`](module_database_maker/README.md),
+[`KB.md`](module_database_maker/KB.md) и
+[`KB_CONTRACT.md`](module_database_maker/KB_CONTRACT.md).
 
 ---
 
