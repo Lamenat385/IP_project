@@ -68,10 +68,11 @@ IP_project/
 │   └── source/                 # config, blocks, prompts, model, validation, journal, pipeline, kb/
 ├── module_tools/               # РЕАЛИЗОВАН: рекурсивный LLM-поиск по дереву знаний
 │   ├── search.py               # точка входа CLI: описание запроса → релевантные записи
-│   ├── README.md               # алгоритм, флаги, Python API
+│   ├── mcp_server.py           # MCP-сервер (stdio JSON-RPC 2.0), инструмент search_knowledge
+│   ├── README.md               # алгоритм, флаги, MCP, Python API
 │   ├── requirements.txt        # рантайм — только stdlib
 │   ├── requirements-dev.txt    # pytest
-│   └── source/tools/           # db, llm, prompts, search, cli
+│   └── source/tools/           # db, llm, prompts, search, mcp, cli
 ├── module_web/                 # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
 └── module_bench/               # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
 ```
@@ -236,8 +237,13 @@ python search.py --db ..\module_database_maker\data\knowledge.db "как умн�
 python search.py --limit 5 --trace "правила де Моргана"
 ```
 
+Тот же инструмент доступен как **MCP-сервер** (`mcp_server.py`, транспорт
+stdio, инструмент `search_knowledge`): `python mcp_server.py --db
+..\module_database_maker\data\knowledge.db`; пример конфигурации MCP-клиента —
+в README модуля.
+
 Нужен запущенный llama.cpp сервер (как для `module_database_maker`) и
-`knowledge.db`. Алгоритм, флаги и Python API (`search_knowledge`) — в
+`knowledge.db`. Алгоритм, флаги, MCP и Python API (`search_knowledge`) — в
 [`module_tools/README.md`](module_tools/README.md).
 
 ---

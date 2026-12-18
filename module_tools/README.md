@@ -2,7 +2,8 @@
 
 Инструменты для работы с деревом знаний, построенным
 `module_database_maker/kb.py`. Сейчас реализован один инструмент —
-**рекурсивный LLM-поиск по дереву** (`search.py`).
+**рекурсивный LLM-поиск по дереву** (`search.py`), доступный также как
+**MCP-сервер** (`mcp_server.py`, транспорт stdio).
 
 ## Что делает поиск
 
@@ -117,6 +118,65 @@ python search.py --json "правила де Моргана" > result.json
 
 `reason`: `limit_reached`, `node_budget`, `llm_budget`, `exhausted`, `empty_tree`.
 
+## MCP-сервер (`mcp_server.py`)
+
+Тот же поиск доступен MCP-клиентам (Claude Desktop, Cursor, собственный агент)
+по транспорту **stdio**: newline-delimited JSON-RPC 2.0, без сетевого порта и
+без сторонних зависимостей. Сервер регистрирует один инструмент
+`search_knowledge` с `inputSchema` из `source/tools/mcp.py`.
+
+```powershell
+cd module_tools
+python mcp_server.py --db ..\module_database_maker\data\knowledge.db
+```
+
+Пример конфигурации MCP-клиента:
+
+```json
+{
+  "mcpServers": {
+    "knowledge-tree-search": {
+      "command": "C:\\Some_Projects\\IP_project\\module_database_maker\\.venv\\Scripts\\python.exe",
+      "args": [
+        "C:\\Some_Projects\\IP_project\\module_tools\\mcp_server.py",
+        "--db", "C:\\Some_Projects\\IP_project\\module_database_maker\\data\\knowledge.db"
+      ]
+    }
+  }
+}
+```
+
+Если `python` с пакетом `pytest`/проектом уже в `PATH`, можно указать
+`"command": "python"` и путь к `mcp_server.py`. Дополнительные флаги сервера:
+`--llm-url`, `--model`, `--timeout`, `--max-tokens`, `--temperature`,
+`--log-level` (логи идут в stderr, stdout занят протоколом).
+
+Флаги инструмента `search_knowledge`:
+
+| Аргумент | По умолчанию | Смысл |
+|---|---|---|
+| `query` (обязателен) | — | словесное описание искомого |
+| `limit` | `10` | сколько записей собрать (1–50) |
+| `max_children` | `3` | сколько подтем максимум выбирает LLM на узле (1–10) |
+| `max_nodes` | `40` | бюджет посещённых узлов (1–200) |
+| `max_llm_calls` | `30` | бюджет вызовов LLM (1–100) |
+| `max_depth` | без ограничения | максимальная глубина (корень = 0) |
+| `record_batch_size` | `25` | записей узла на один вызов модели (1–50) |
+| `record_text_chars` | `600` | символов текста записи в промпте (50–2000) |
+
+Ответ инструмента — `{"content": [{"type": "text", "text": "<JSON>"}],
+"isError": false}`, где `<JSON>` — тот же объект, что и в `search.py --json`
+(`query`, `hits`, `trace`, `llm_calls`, `visited_nodes`, `reason`). При
+недоступной модели или отсутствующей БД возвращается `isError: true` с
+текстом `error: …`; неверные аргументы/неизвестный инструмент — JSON-RPC
+ошибка `-32602`.
+
+Поддерживаемые методы: `initialize`, `notifications/initialized`,
+`ping`, `tools/list`, `tools/call`, `logging/setLevel`. Модель не
+опрашивается при старте сервера: `initialize`, `tools/list` и `ping` работают
+без llama.cpp; вызов `search_knowledge` сам разрешает модель через
+`/v1/models`.
+
 ## Python API
 
 ```python
@@ -143,17 +203,19 @@ for hit in result.hits:
 ```
 module_tools/
 ├── search.py                  # точка входа CLI
+├── mcp_server.py              # MCP-сервер (stdio JSON-RPC 2.0)
 ├── README.md
 ├── requirements.txt           # runtime: stdlib only
 ├── requirements-dev.txt       # pytest
 ├── source/
 │   ├── __init__.py
 │   └── tools/
-│       ├── __init__.py        # search_knowledge, SearchConfig, LLM, …
+│       ├── __init__.py        # search_knowledge, SearchConfig, LLM, MCPSearchServer, …
 │       ├── db.py              # read-only доступ к knowledge.db (узлы, записи, пути)
 │       ├── llm.py             # клиент llama.cpp (OpenAI HTTP), JSON-схемы, повторы
 │       ├── prompts.py         # промпты выбора подтем/записей и SELECT_SCHEMA
 │       ├── search.py          # рекурсивный алгоритм
+│       ├── mcp.py             # MCP: initialize/tools/list/tools/call, stdio-транспорт
 │       └── cli.py             # argparse, вывод text/JSON/trace
 └── tests/                     # офлайн-тесты (фейковая модель, временные БД)
 ```

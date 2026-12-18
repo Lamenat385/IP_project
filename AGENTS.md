@@ -16,7 +16,8 @@ virtualenv, test suite, linter, formatter, or CI. Do not invent commands.
   `find`/`record`). Entrypoints `run.py`, `review.py` and `kb.py`; tree docs in
   `KB.md` and `KB_CONTRACT.md`.
 - `module_tools/` — implemented: recursive LLM-guided search over the knowledge
-  tree (`search.py`): the model picks child topics and then leaf records for a
+  tree (`search.py`) and a stdio MCP server exposing it as `search_knowledge`
+  (`mcp_server.py`): the model picks child topics and then leaf records for a
   natural-language description. Runtime stdlib-only; tests offline. Docs in
   `module_tools/README.md`.
 - `module_learning/`, `module_web/`, `module_bench/` — stubs (only
@@ -111,6 +112,7 @@ pip install -r requirements-dev.txt   # pytest for tests
 python search.py --db ..\module_database_maker\data\knowledge.db "как умножить две матрицы"
 python search.py --limit 5 --trace "правила де Моргана"   # needs llama-server on :8080
 python search.py --json "определение обратного отображения"
+python mcp_server.py --db ..\module_database_maker\data\knowledge.db   # MCP stdio server
 ```
 
 - Recursive LLM search: at each node the model picks child topics (`C1…`)
@@ -121,4 +123,9 @@ python search.py --json "определение обратного отобра�
   `--trace` prints the decisions, `--json` emits hits + trace.
 - Python API: `source.tools.search_knowledge(db_path, query, llm, config=SearchConfig(...))`;
   `source.tools.LLM` is the llama.cpp client (same protocol as the other modules).
+- MCP server (`mcp_server.py`, `source/tools/mcp.py`): stdio JSON-RPC 2.0,
+  one tool `search_knowledge`; methods `initialize`, `ping`, `tools/list`,
+  `tools/call`, `logging/setLevel`; stdout is protocol-only, logs go to stderr;
+  the model is resolved lazily on the first tool call. Client config example is
+  in `module_tools/README.md`.
 - Tests: `python -m pytest -q` (offline; fake LLM and temp DBs).
