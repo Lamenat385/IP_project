@@ -20,8 +20,13 @@ virtualenv, test suite, linter, formatter, or CI. Do not invent commands.
   (`mcp_server.py`): the model picks child topics and then leaf records for a
   natural-language description. Runtime stdlib-only; tests offline. Docs in
   `module_tools/README.md`.
-- `module_learning/`, `module_web/`, `module_bench/` — stubs (only
-  `source/__init__.py` + empty `requirements.txt`).
+- `module_web/` — implemented: local web dashboard (`app.py`, stdlib HTTP server
+  + static HTML/CSS/JS) with three tabs: `module_searcher` control, PDF cleanup
+  + journal creation (`module_pdf2md` → `module_database_maker`), and knowledge
+  DB operations + analytics/charts/tree/search. Runtime stdlib-only; docs in
+  `module_web/README.md`.
+- `module_learning/`, `module_bench/` — stubs (only `source/__init__.py` + empty
+  `requirements.txt`).
 
 Never commit `*.pdf`, `*.gguf`, `.venv/`, `.docling-cache/`, or generated
 `converted.md`/`converted.txt` (see `.gitignore`).
@@ -129,3 +134,30 @@ python mcp_server.py --db ..\module_database_maker\data\knowledge.db   # MCP std
   the model is resolved lazily on the first tool call. Client config example is
   in `module_tools/README.md`.
 - Tests: `python -m pytest -q` (offline; fake LLM and temp DBs).
+
+## module_web
+
+Plain `source/web/` package (`tests/conftest.py` adds the module root to
+`sys.path`); runtime stdlib-only (`http.server`, `sqlite3`, `subprocess`).
+
+```powershell
+python module_web\app.py                  # http://127.0.0.1:8765/
+python module_web\app.py --port 8765 --open
+module_database_maker\.venv\Scripts\python.exe -m pytest -q   # from module_web/
+```
+
+- `app.py` + `source/web/server.py`: ThreadingHTTPServer serving `static/` and
+  JSON API. Subprocesses use each target module's `.venv` Python when present.
+- Tabs: (1) `module_searcher` themes/settings/presets/run/log/inventory;
+  (2) `docconvert` settings + journal `run.py` settings, actions cleanup /
+  journal / chained both (cleanup output becomes journal `--input`);
+  (3) `kb.py` operations (`build`/`add`/`merge`/`check`) + read-only analytics
+  (SVG/HTML charts, treemap, interactive tree, node/record viewers, FTS5 search).
+- `source/web/jobs.py`: background job manager, chained steps, log tail, cancel,
+  persisted metadata/logs under `module_web/data/jobs/` (gitignored).
+  `source/web/analytics.py` opens SQLite read-only (`mode=ro`); never writes.
+- `source/web/{searcher,pipeline,kbops}.py`: settings schemas, validation and
+  CLI builders; `presets.py`: named presets in `module_web/data/presets.json`.
+- Frontend: `static/js/{api,charts,forms,jobs,tab-searcher,tab-journal,tab-db,app}.js`,
+  no CDN; light/dark theme. Tests: `python -m pytest -q` (36 offline tests,
+  including HTTP API and an end-to-end dry-run journal job).

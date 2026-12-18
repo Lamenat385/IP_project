@@ -73,7 +73,14 @@ IP_project/
 │   ├── requirements.txt        # рантайм — только stdlib
 │   ├── requirements-dev.txt    # pytest
 │   └── source/tools/           # db, llm, prompts, search, mcp, cli
-├── module_web/                 # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
+├── module_web/                 # РЕАЛИЗОВАН: веб-дашборд (3 вкладки, stdlib runtime)
+│   ├── app.py                  # HTTP-сервер: python module_web/app.py [--port 8765 --open]
+│   ├── README.md               # вкладки, API, задания, тесты
+│   ├── requirements.txt        # рантайм — только stdlib
+│   ├── requirements-dev.txt    # pytest
+│   ├── source/web/             # paths, validation, searcher, pipeline, kbops, analytics, jobs, presets, server
+│   ├── static/                 # index.html, styles.css, js/ (api, charts, forms, jobs, tab-*, app)
+│   └── tests/                  # офлайн-тесты (pytest)
 └── module_bench/               # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
 ```
 
@@ -248,13 +255,43 @@ stdio, инструмент `search_knowledge`): `python mcp_server.py --db
 
 ---
 
+## module_web — веб-дашборд
+
+Локальный дашборд с тремя вкладками:
+
+1. **Поиск PDF** — управление `module_searcher`: темы, все настройки с
+   пресетами, проверка модели, запуск/остановка с живым логом, инвентарь
+   скачанных PDF и история запусков;
+2. **Очистка и журнал** — `module_pdf2md` (docconvert) и
+   `module_database_maker/run.py`: настройки OCR/формул/очистки, настройки
+   блоков/LLM/grounding, запуск по отдельности или цепочкой
+   «Очистить → Сформировать журнал», состояние `journal.jsonl`/`state.json`/
+   `blocks.json` с быстрыми `resume`/`force`;
+3. **База знаний** — операции `kb.py` (`build` / `add` / `merge` / `check`) и
+   аналитика дерева: KPI, кольцевая диаграмма меток, stacked-бары и treemap тем,
+   распределение по уровням и размерам листьев, HHI/концентрация, таблицы тем/
+   журналов/документов, интерактивное дерево с деталями узлов и карточками
+   записей, дубли, аномалии и FTS5-поиск.
+
+```powershell
+python module_web\app.py                 # http://127.0.0.1:8765/
+python module_web\app.py --port 8765 --open
+```
+
+Runtime — только stdlib (плюс собственный SVG/HTML-фронтенд без CDN); команды
+модулей запускаются через их `.venv`. Аналитика и поиск по БД работают без
+модели; запуск поиска/очистки/журнала/LLM-операций требует llama.cpp (для
+`docconvert` — docling в `module_pdf2md/.venv`). Подробности, API и тесты — в
+[`module_web/README.md`](module_web/README.md).
+
+---
+
 ## Модули-заготовки
 
 Следующие модули сейчас содержат только пустой пакет `source/__init__.py` и
 пустой `requirements.txt` — реализация ещё не начата:
 
 - `module_learning/` — обучение/работа с моделью;
-- `module_web/` — веб-интерфейс;
 - `module_bench/` — бенчмарки/сравнение моделей.
 
 ---

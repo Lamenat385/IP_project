@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IP Project · Dashboard</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%236ea8fe'/%3E%3Ctext x='32' y='42' font-family='Segoe UI,sans-serif' font-size='28' font-weight='700' text-anchor='middle' fill='%23081020'%3EIP%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">IP</div>
+        <div class="brand-text">
+          <div class="brand-title">IP Project</div>
+          <div class="brand-sub">панель управления знаниями</div>
+        </div>
+      </div>
+      <nav class="tabs" id="main-tabs" role="tablist" aria-label="Разделы дашборда">
+        <button type="button" class="tab-btn active" data-tab="searcher" role="tab" aria-selected="true">
+          <span class="tab-index">1</span>
+          <span class="tab-label">Поиск PDF<small>module_searcher</small></span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="journal" role="tab" aria-selected="false">
+          <span class="tab-index">2</span>
+          <span class="tab-label">Очистка и журнал<small>pdf2md → database_maker</small></span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="db" role="tab" aria-selected="false">
+          <span class="tab-index">3</span>
+          <span class="tab-label">База знаний<small>операции и аналитика</small></span>
+        </button>
+      </nav>
+      <div class="topbar-meta">
+        <button type="button" class="llm-status" id="llm-status" title="Статус llama.cpp — нажмите, чтобы проверить снова">
+          <span class="status-dot offline"></span>
+          <span id="llm-status-text">LLM…</span>
+        </button>
+        <button type="button" class="icon-btn" id="theme-toggle" title="Сменить тему">☀</button>
+      </div>
+    </header>
+    <main class="main">
+      <section class="tab-panel active" id="tab-searcher" data-panel="searcher" role="tabpanel"></section>
+      <section class="tab-panel" id="tab-journal" data-panel="journal" role="tabpanel"></section>
+      <section class="tab-panel" id="tab-db" data-panel="db" role="tabpanel"></section>
+    </main>
+  </div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  <div id="modal-root" class="modal-root hidden"></div>
+  <noscript>
+    <div style="padding:24px;color:#e6edf7;font-family:sans-serif">
+      Для работы дашборда нужен JavaScript.
+    </div>
+  </noscript>
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
