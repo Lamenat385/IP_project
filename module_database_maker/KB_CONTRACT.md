@@ -338,7 +338,7 @@ def prompt_hash(*, model: str, system: str, user: str, schema: dict, name: str =
 ### `source/kb/prompts.py`
 
 ```python
-KB_PROMPT_VERSION = "1"
+KB_PROMPT_VERSION = "2"
 
 TOPICS_SCHEMA      # {"topics":[{"title","summary","keywords":[...]}]}
 ASSIGN_SCHEMA      # {"assignments":[{"id","topic"}]}
@@ -433,14 +433,18 @@ def build_database(db_path: Path | str, journal_paths: Sequence[Path | str], llm
      первая тема, `unresolved += 1`. Все записи юнита привязать к его теме
      (`attach_records`).
   3. Для каждой темы: `split_oversized(store, llm, node_id, ...)`.
+     3b. Темы верхнего уровня, в поддереве которых не оказалось ни одной
+     записи, удаляются; `BuildStats.topics` = число оставшихся тем.
   4. `refresh_dirty(store, llm)`; `BuildStats` заполнить.
 - `split_oversized`: пока у узла прямых записей > `leaf_cap` и
   `node.depth < max_depth`:
   - `samples` — стратифицированная выборка до 40 сводок; `propose_topics_prompt`
     (`min=2`, `max=8`, `context=f"Подтемы внутри раздела «{title}»"`); создать
     детей (depth+1). Невалидный ответ → фолбэк.
-  - назначение записей детям батчами (`assign_prompt`, id=uid,
-    text=сводка + при короткой сводке первые ~120 символов текста); ошибка
+  - назначение записей детям батчами (`assign_prompt`): внутри батча записи
+    получают короткие локальные id `R1…R60` (uid в промпт не копируются, иначе
+    модель теряет длинные хэши), text=сводка + при короткой сводке первые
+    ~120 символов текста; после ответа id переводятся обратно в uid; ошибка
     разбора/невалидный → 1 повтор; нераспределённые → первому ребёнку,
     `unresolved += 1`; пустых детей не оставлять (удалить/не создавать).
   - перенести записи (attach к детям), `splits += 1`; рекурсивно вызвать для

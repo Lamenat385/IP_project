@@ -252,17 +252,17 @@ def test_golden_build_tree(tmp_path, store):
 
     assert stats.records == 12
     assert stats.units >= 1
-    assert stats.topics == 5
+    assert stats.topics == 2  # only two of five proposed topics got units
     assert stats.unresolved == 0
     assert stats.splits == 0
     assert stats.fallback_splits == 0
     assert stats.refreshed == 1  # only the root is dirty on the golden path
-    assert stats.nodes_created == 6  # root + 5 topics
+    assert stats.nodes_created == 3  # root + 2 non-empty topics
 
     overview = store.overview()
     assert overview["records"] == 12
     assert overview["unplaced"] == 0
-    assert overview["nodes"] == 6
+    assert overview["nodes"] == 3
     assert overview["max_depth"] == 1
     assert overview["labels"] == {"факт": 4, "закон": 4, "умение": 4}
     assert stats.nodes_created == overview["nodes"]
@@ -277,7 +277,7 @@ def test_golden_build_tree(tmp_path, store):
     assert root["summary"]  # refreshed
 
     children = store.children(root["node_id"])
-    assert len(children) == 5
+    assert len(children) == 2
     for child in children:
         assert child["depth"] == 1
         assert child["parent_id"] == root["node_id"]
@@ -776,14 +776,14 @@ def test_build_tree_assignment_retry_missing_unknown_duplicate(tmp_path, store):
     )
     stats = build_tree(store, fake, leaf_cap=20, max_depth=2)
 
-    assert stats.topics == 5
+    assert stats.topics == 2
     assert stats.unresolved == 2  # unknown topic + missing assignment
-    assert stats.nodes_created == 6
+    assert stats.nodes_created == 3
     assert len(fake.assign_prompts) == 2  # one retry
 
     root = store.top_nodes()[0]
     children = store.children(root["node_id"])
-    assert len(children) == 5
+    assert len(children) == 2
     first, second = children[0], children[1]
 
     assert store.record_node(uids[0])["node_id"] == second["node_id"]
@@ -809,12 +809,12 @@ def test_build_tree_assignment_invalid_twice_falls_back_to_first(tmp_path, store
     assert stats.unresolved == 3
     root = store.top_nodes()[0]
     children = store.children(root["node_id"])
-    assert len(children) == 5
-    first, second = children[0], children[1]
+    # Every unit fell back to the first topic; the four empty proposals are
+    # pruned at the end of build_tree.
+    assert stats.topics == 1
+    assert len(children) == 1
+    first = children[0]
     assert len(store.node_records(first["node_id"])) == 3
-    assert store.node_records(second["node_id"]) == []
-    # Empty children are only removed by splitting; at top level all proposed
-    # topics stay as nodes.
     assert store.overview()["unplaced"] == 0
     assert store.check() == []
 
@@ -847,7 +847,7 @@ def test_build_tree_assignment_semantic_invalid_retried_then_valid(
     stats = build_tree(store, fake, leaf_cap=20, max_depth=2)
 
     assert len(fake.assign_prompts) == 2  # semantic invalidity retried
-    assert stats.topics == 5
+    assert stats.topics == 4  # four units land on four of the five topics
     assert stats.unresolved == 0
     assert store.overview()["unplaced"] == 0
     assert store.check() == []
@@ -1115,7 +1115,7 @@ def test_build_database_creates_imports_and_meta(tmp_path):
 
     assert result.tree.records == 5
     assert result.tree.unresolved == 0
-    assert result.tree.nodes_created == 6  # root + 5 topics, 5 <= leaf_cap
+    assert result.tree.nodes_created == 3  # root + 2 non-empty topics, 5 <= leaf_cap
     assert progress_messages
 
     assert db_path.exists()
@@ -1132,7 +1132,7 @@ def test_build_database_creates_imports_and_meta(tmp_path):
         assert opened.check() == []
 
         assert opened.get_meta("schema_version") == "1"
-        assert opened.get_meta("kb_prompt_version") == "1"
+        assert opened.get_meta("kb_prompt_version") == "2"
         assert opened.get_meta("leaf_cap") == "10"
         assert opened.get_meta("max_depth") == "3"
         assert opened.get_meta("llm_model") == "fake"

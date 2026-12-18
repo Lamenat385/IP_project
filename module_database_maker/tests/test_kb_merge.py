@@ -1036,7 +1036,7 @@ def test_add_journal_new_records_and_duplicates_then_noop(tmp_path):
     assert stats.merge is not None
     assert stats.merge.records_merged == 2
     assert stats.merge.nodes_added == 0
-    assert stats.merge.nodes_matched == 6  # root + 5 default topics
+    assert stats.merge.nodes_matched == 2  # root + 1 non-empty topic (empty proposals pruned)
 
     with Store.open(db) as store:
         assert store.check() == []
@@ -1045,7 +1045,7 @@ def test_add_journal_new_records_and_duplicates_then_noop(tmp_path):
         assert overview["occurrences"] == 5  # A's 2 + B's 3
         assert overview["journals"] == 2
         assert overview["unplaced"] == 0
-        assert overview["nodes"] == 6
+        assert overview["nodes"] == 2
         assert len(store.occurrences(u_a1)) == 2
         assert store.record_node(u_a1) is not None
         assert store.record_node(u_a2) is not None
@@ -1063,7 +1063,7 @@ def test_add_journal_new_records_and_duplicates_then_noop(tmp_path):
         assert store.check() == []
         assert store.overview()["records"] == 4
         assert store.overview()["occurrences"] == 5
-        assert store.overview()["nodes"] == 6
+        assert store.overview()["nodes"] == 2
         nodes_after, placed_after = tree_snapshot(store)
         assert nodes_after == nodes_before
         assert placed_after == placed_before
@@ -1095,13 +1095,13 @@ def test_add_journal_into_db_without_tree_builds_tree(tmp_path):
     assert stats.imported.skipped is True
     assert stats.pending == 2
     assert stats.merge is not None
-    assert stats.merge.nodes_added == 6  # root + 5 topics
+    assert stats.merge.nodes_added == 2  # root + 1 non-empty topic
     assert stats.merge.records_merged == 2
     assert stats.merge.splits == 0
     assert stats.merge.refreshed == 1  # root summary
     with Store.open(db) as store:
         assert store.check() == []
-        assert store.overview()["nodes"] == 6
+        assert store.overview()["nodes"] == 2
         assert store.overview()["unplaced"] == 0
         assert store.record_node(uid(text1)) is not None
         assert store.record_node(uid(text2, "закон")) is not None

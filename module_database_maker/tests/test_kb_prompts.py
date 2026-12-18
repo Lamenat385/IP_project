@@ -63,7 +63,7 @@ def _assert_russian_json_prompt(text: str) -> None:
 
 
 def test_prompt_version() -> None:
-    assert KB_PROMPT_VERSION == "1"
+    assert KB_PROMPT_VERSION == "2"
 
 
 @pytest.mark.parametrize(

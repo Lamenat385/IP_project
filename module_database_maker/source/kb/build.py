@@ -539,19 +539,25 @@ def split_oversized(
             }
             for child in children
         ]
-        items = [
-            {"id": str(record["uid"]), "text": _record_assignment_text(record)}
-            for record in records
-        ]
         grouped: dict[str, list[str]] = {
             str(child["node_id"]): [] for child in children
         }
-        for start in range(0, len(items), batch_size):
-            batch = items[start:start + batch_size]
+        # Records are shown to the model under short local ids (R1, R2, ...):
+        # copying 40-char content hashes is where a weaker model loses ids.
+        for start in range(0, len(records), batch_size):
+            batch_records = records[start:start + batch_size]
+            short_to_uid = {
+                f"R{index + 1}": str(record["uid"])
+                for index, record in enumerate(batch_records)
+            }
+            batch = [
+                {"id": short_id, "text": _record_assignment_text(record)}
+                for short_id, record in zip(short_to_uid, batch_records)
+            ]
             assignments, unresolved = _assign_batch(llm, offered, batch)
             stats.unresolved += unresolved
             for item in batch:
-                grouped[assignments[item["id"]]].append(str(item["id"]))
+                grouped[assignments[item["id"]]].append(short_to_uid[item["id"]])
 
         surviving: list[int] = []
         for child in children:
@@ -809,6 +815,18 @@ def build_tree(
     stats.fallback_splits += split_stats.fallback_splits
     stats.unresolved += split_stats.unresolved
     _notify(progress, f"дроблений: {stats.splits}")
+
+    # 3b. Drop proposed top-level topics that received no records at all:
+    # an empty branch only misleads an agent walking the tree.
+    surviving_topics: list[tuple[int, dict[str, Any]]] = []
+    for node_id, topic in top_nodes:
+        if int(store.subtree_count(node_id).get("total", 0)) == 0:
+            store.delete_node(node_id)
+            stats.nodes_created -= 1
+        else:
+            surviving_topics.append((node_id, topic))
+    stats.topics = len(surviving_topics)
+    _notify(progress, f"тем верхнего уровня после раскладки: {stats.topics}")
 
     # 4. Refresh dirty nodes (root, fallback topics/parts).
     stats.refreshed = refresh_dirty(store, llm)

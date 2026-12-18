@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-KB_PROMPT_VERSION = "1"
+KB_PROMPT_VERSION = "2"
 
 # --------------------------------------------------------------------------- #
 # Strict JSON schemas (OpenAI ``response_format.json_schema`` compatible)
@@ -158,7 +158,9 @@ def propose_topics_prompt(
         "- title — короткий заголовок на русском, без нумерации, без префиксов "
         "вроде «Тема 1:» и без знаков списка;\n"
         "- summary — 1–2 предложения о содержании темы;\n"
-        "- keywords — от 3 до 8 ключевых слов или коротких словосочетаний.\n"
+        "- keywords — от 3 до 8 ключевых слов или коротких словосочетаний;\n"
+        "- все значения (title, summary, keywords) пиши только на русском языке, "
+        "не смешивай с английскими словами.\n"
         "- Темы не должны дублировать друг друга.\n"
         f"- Количество тем: от {min_topics} до {max_topics}.\n\n"
         f"Фрагменты корпуса (сводки записей):\n{samples_block}\n\n"
