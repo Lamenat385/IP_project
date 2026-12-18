@@ -157,6 +157,7 @@ def cleanup_schema() -> dict[str, Any]:
                         "label": "Устройство",
                         "advanced": True,
                         "type": "select",
+                        "help": "auto — CUDA при наличии; при нехватке видеопамяти выберите cpu.",
                         "options": [{"value": value, "label": value} for value in _DEVICES],
                     },
                     {

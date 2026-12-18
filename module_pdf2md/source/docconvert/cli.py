@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 from . import __version__
 from .cleanup import CleanupOptions, clean_document, clean_text
-from .converter import ConvertOptions, build_converter, convert_file, find_documents
+from .converter import (
+    ConvertOptions,
+    build_converter,
+    convert_file,
+    find_documents,
+    release_memory,
+)
 
 logger = logging.getLogger("docconvert")
 
@@ -216,8 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     output = Path(args.output) if args.output else Path(f"converted.{args.format}")
-    if output.parent and str(output.parent) not in ("", "."):
-        output.parent.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
     split_dir = output.parent if args.split else None
 
     convert_options = ConvertOptions(
@@ -239,50 +246,93 @@ def main(argv: list[str] | None = None) -> int:
     logger.info("Converting %d document(s) with OCR mode '%s' ...", len(documents), args.ocr)
     converter = build_converter(convert_options)
 
-    sections: list[str] = []
-    for index, doc_path in enumerate(documents, start=1):
-        logger.info("[%d/%d] %s", index, len(documents), doc_path)
-        try:
-            doc = convert_file(doc_path, converter, convert_options)
-            if args.no_clean:
-                stats = None
-            else:
-                stats = clean_document(doc, cleanup_options)
-
-            if args.format == "md":
-                text = doc.export_to_markdown()
-            else:
-                text = doc.export_to_text()
-
-            if not args.no_clean:
-                text = clean_text(text, cleanup_options, stats)
-            else:
-                text = text.strip() + "\n"
-
-            if stats is not None:
-                logger.info("    cleanup: %s", stats.summary())
-
-            sections.append(_build_section(doc_path, text, args.format))
-
-            if split_dir is not None:
-                per_file = split_dir / f"{doc_path.stem}.{args.format}"
-                per_file.write_text(text, encoding="utf-8")
-                logger.info("    wrote %s", per_file)
-        except Exception as exc:  # noqa: BLE001 - report and continue
-            logger.error("Failed to convert %s: %s", doc_path, exc)
-            if args.verbose:
-                logger.exception("Traceback for %s", doc_path)
-
-    if not sections:
-        logger.error("Nothing was converted.")
-        return 1
-
     header = f"# {args.title}\n\n" if args.title else ""
     separator = "\n\n---\n\n" if args.format == "md" else "\n\n"
-    combined = header + separator.join(sections)
-    output.write_text(combined, encoding="utf-8")
-    logger.info("Wrote %s (%d document(s), %d chars)", output, len(sections), len(combined))
-    return 0
+    converted = 0
+    chars_written = 0
+    replaced = False
+
+    # Stream sections to a temporary file next to the target and replace it
+    # atomically at the end: memory stays bounded even for hundreds of large
+    # textbooks, and a failed/empty run leaves an existing output untouched.
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=f".{output.name}.", suffix=".tmp", dir=str(output.parent)
+    )
+    temp_path = Path(temporary)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as out:
+            if header:
+                out.write(header)
+                chars_written += len(header)
+
+            for index, doc_path in enumerate(documents, start=1):
+                logger.info("[%d/%d] %s", index, len(documents), doc_path)
+                doc = None
+                text = None
+                section = None
+                try:
+                    doc = convert_file(doc_path, converter, convert_options)
+                    if args.no_clean:
+                        stats = None
+                    else:
+                        stats = clean_document(doc, cleanup_options)
+
+                    if args.format == "md":
+                        text = doc.export_to_markdown()
+                    else:
+                        text = doc.export_to_text()
+
+                    if not args.no_clean:
+                        text = clean_text(text, cleanup_options, stats)
+                    else:
+                        text = text.strip() + "\n"
+
+                    if stats is not None:
+                        logger.info("    cleanup: %s", stats.summary())
+
+                    section = _build_section(doc_path, text, args.format)
+                    if converted > 0:
+                        out.write(separator)
+                        chars_written += len(separator)
+                    out.write(section)
+                    chars_written += len(section)
+                    converted += 1
+
+                    if split_dir is not None:
+                        per_file = split_dir / f"{doc_path.stem}.{args.format}"
+                        per_file.write_text(text, encoding="utf-8")
+                        logger.info("    wrote %s", per_file)
+                except Exception as exc:  # noqa: BLE001 - report and continue
+                    logger.error("Failed to convert %s: %s", doc_path, exc)
+                    if args.verbose:
+                        logger.exception("Traceback for %s", doc_path)
+                finally:
+                    # Drop references before collecting: a converted
+                    # DoclingDocument may hold page images/tensors.
+                    doc = None
+                    text = None
+                    section = None
+                    release_memory()
+
+            out.flush()
+            os.fsync(out.fileno())
+
+        if converted == 0:
+            logger.error("Nothing was converted.")
+            return 1
+
+        os.replace(temp_path, output)
+        replaced = True
+        logger.info(
+            "Wrote %s (%d document(s), %d chars)", output, converted, chars_written
+        )
+        return 0
+    finally:
+        if not replaced:
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":  # pragma: no cover

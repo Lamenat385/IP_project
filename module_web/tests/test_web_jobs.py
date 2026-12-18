@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from source.web.jobs import JobManager, format_argv
+from source.web.jobs import JobConflictError, JobManager, format_argv
 
 
 def _echo_step(message: str, *, name: str = "echo", cwd: Path | str = ".") -> dict:
@@ -190,6 +190,49 @@ def test_cancel_running_job(tmp_path):
         label="after cancel", tab="db", kind="run", steps=[_echo_step("ok", cwd=tmp_path)]
     )
     assert manager.wait(next_job["id"], timeout=10)["status"] == "succeeded"
+    manager.shutdown()
+
+
+def test_second_job_is_rejected_while_active(tmp_path):
+    manager = JobManager(tmp_path)
+    first = manager.start(
+        label="long job",
+        tab="journal",
+        kind="cleanup",
+        steps=[
+            {
+                "name": "sleep",
+                "argv": [sys.executable, "-c", "import time; print('working', flush=True); time.sleep(60)"],
+                "cwd": str(tmp_path),
+            }
+        ],
+    )
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        current = manager.get(first["id"])
+        if current["status"] == "running" and "working" in current["log_tail"]:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("first job did not start")
+
+    with pytest.raises(JobConflictError) as excinfo:
+        manager.start(
+            label="second job",
+            tab="db",
+            kind="build",
+            steps=[_echo_step("should not run", cwd=tmp_path)],
+        )
+    assert excinfo.value.active_job["id"] == first["id"]
+    assert "long job" in str(excinfo.value)
+    assert manager.list(limit=10)[0]["id"] == first["id"] and len(manager.list(limit=10)) == 1
+
+    manager.cancel(first["id"])
+    assert manager.wait(first["id"], timeout=12)["status"] == "cancelled"
+    second = manager.start(
+        label="after cancel", tab="db", kind="build", steps=[_echo_step("ok", cwd=tmp_path)]
+    )
+    assert manager.wait(second["id"], timeout=10)["status"] == "succeeded"
     manager.shutdown()
 
 

@@ -39,6 +39,33 @@ def torch_cuda_available() -> bool:
         return False
 
 
+def release_memory() -> None:
+    """Return inter-document memory to the allocator (Python + CUDA cache).
+
+    Docling converts documents one by one inside a single process; without
+    this, large page images and tensors can stay referenced between files
+    and GPU/system memory grows over a long run.
+    """
+
+    import gc
+
+    gc.collect()
+    try:
+        import torch
+    except Exception:  # pragma: no cover - torch is a hard dep of docling
+        return
+    try:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            if hasattr(torch.cuda, "ipc_collect"):
+                try:
+                    torch.cuda.ipc_collect()
+                except Exception:  # pragma: no cover - optional API
+                    pass
+    except Exception:  # pragma: no cover - CUDA may be unavailable/broken
+        pass
+
+
 def resolve_device(device: str) -> str:
     """Resolve 'auto' to 'cuda' when a CUDA device is usable, else 'cpu'."""
 

@@ -31,6 +31,19 @@ _TERMINAL_STATUSES = {
 _ACTIVE_STATUSES = {"queued", "running"}
 
 
+class JobConflictError(RuntimeError):
+    """Raised when a job is started while another job is still active."""
+
+    def __init__(self, active_job: dict[str, Any]) -> None:
+        self.active_job = dict(active_job)
+        label = active_job.get("label") or "задание"
+        job_id = active_job.get("id") or ""
+        super().__init__(
+            f"Уже выполняется задание «{label}» ({job_id}). "
+            "Дождитесь его завершения или остановите его в блоке «Выполнение»."
+        )
+
+
 def _now_iso() -> str:
     return (
         datetime.now(timezone.utc)
@@ -220,6 +233,16 @@ class JobManager:
             )
 
         with self._lock:
+            active = next(
+                (
+                    job
+                    for job in self._jobs.values()
+                    if job.get("status") in _ACTIVE_STATUSES
+                ),
+                None,
+            )
+            if active is not None:
+                raise JobConflictError(self._public(active))
             created = _now_iso()
             base_id = datetime.now().strftime("%Y%m%d-%H%M%S")
             job_id = f"{base_id}-{uuid.uuid4().hex[:4]}"

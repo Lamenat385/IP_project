@@ -125,6 +125,21 @@ export async function initSearcherTab(root) {
   let themesDirty = false;
   let controller = null;
   let lastProbe = null;
+  let activeJob = false;
+  let submitting = false;
+
+  function updateRunButton() {
+    const blocked = activeJob || submitting;
+    runBtn.disabled = blocked;
+    runBtn.textContent = activeJob
+      ? "⏳ Выполняется…"
+      : submitting
+        ? "Запуск…"
+        : "▶ Запустить поиск";
+    runBtn.title = activeJob
+      ? "Дождитесь завершения текущего задания или остановите его в блоке «Выполнение»"
+      : "";
+  }
 
   function markThemesDirty(dirty) {
     themesDirty = dirty;
@@ -486,6 +501,10 @@ export async function initSearcherTab(root) {
     const jobConsole = new JobConsole({
       container: $("#searcher-job"),
       tab: "searcher",
+      onActiveChange: (active) => {
+        activeJob = active;
+        updateRunButton();
+      },
       onFinished: async (job) => {
         await refreshOverview();
         if (job.status === "succeeded") toast("Поиск завершён", "success");
@@ -495,13 +514,14 @@ export async function initSearcherTab(root) {
     });
 
     runBtn.addEventListener("click", async () => {
-      if (!controller) return;
+      if (!controller || activeJob || submitting) return;
       if (!themes.length) {
         toast("Добавьте хотя бы одну тему поиска", "error");
         themeInput.focus();
         return;
       }
-      runBtn.disabled = true;
+      submitting = true;
+      updateRunButton();
       try {
         if (themesDirty || !overview?.themes?.exists) {
           const saved = await saveThemes(true);
@@ -515,9 +535,11 @@ export async function initSearcherTab(root) {
       } catch (err) {
         toast(err.message, "error", 7000);
       } finally {
-        runBtn.disabled = false;
+        submitting = false;
+        updateRunButton();
       }
     });
+    updateRunButton();
   } catch (err) {
     formHost.innerHTML = `<div class="alert alert-error">Не удалось загрузить настройки: ${esc(err.message)}</div>`;
     toast(`Ошибка загрузки module_searcher: ${err.message}`, "error", 7000);

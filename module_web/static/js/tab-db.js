@@ -110,6 +110,19 @@ export async function initDbTab(root) {
   let jobConsole = null;
   let treeState = { expanded: new Set(), selected: null, built: false };
   let busyOps = false;
+  let activeDbJob = false;
+
+  function updateOperationButtons() {
+    const blocked = busyOps || activeDbJob;
+    for (const selector of ["#op-build-run", "#op-add-run", "#op-merge-run"]) {
+      const button = root.querySelector(selector);
+      if (!button) continue;
+      button.disabled = blocked;
+      button.title = activeDbJob
+        ? "Дождитесь завершения текущего задания или остановите его в блоке «Выполнение»"
+        : "";
+    }
+  }
 
   // ------------------------------------------------------------------ helpers
   async function refreshDatabases() {
@@ -915,6 +928,10 @@ export async function initDbTab(root) {
     jobConsole = new JobConsole({
       container: operationsPanel.querySelector("#db-job"),
       tab: "db",
+      onActiveChange: (active) => {
+        activeDbJob = active;
+        updateOperationButtons();
+      },
       onFinished: async (job) => {
         try {
           await refreshDatabases();
@@ -935,10 +952,9 @@ export async function initDbTab(root) {
   }
 
   async function runOperation(operation) {
-    if (busyOps || !kbCtrl) return;
+    if (busyOps || activeDbJob || !kbCtrl) return;
     busyOps = true;
-    const buttons = ["#op-build-run", "#op-add-run", "#op-merge-run"].map((sel) => root.querySelector(sel)).filter(Boolean);
-    buttons.forEach((btn) => { btn.disabled = true; });
+    updateOperationButtons();
     try {
       const common = kbCtrl.snapshot();
       let params;
@@ -966,7 +982,7 @@ export async function initDbTab(root) {
       toast(err.message, "error", 7000);
     } finally {
       busyOps = false;
-      buttons.forEach((btn) => { btn.disabled = false; });
+      updateOperationButtons();
     }
   }
 

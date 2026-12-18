@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 import pytest
 
+from source.web.jobs import JobConflictError
 from source.web.server import WebApp, create_server
 
 
@@ -378,6 +379,31 @@ def test_invalid_requests_and_validation(server):
         {"operation": "add", "params": {"db": str(tmp / "missing.db"), "journals": [str(tmp / "j.jsonl")]}},
     )
     assert status == 400
+
+
+def test_job_conflict_returns_409(server, monkeypatch):
+    port = server["port"]
+    app: WebApp = server["app"]
+    tmp: Path = server["tmp"]
+    pdf = tmp / "doc.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+
+    def conflict(**kwargs):
+        raise JobConflictError({"id": "active-1", "label": "Очистка PDF"})
+
+    monkeypatch.setattr(app.jobs, "start", conflict)
+    status, payload, _ = _json(
+        port,
+        "POST",
+        "/api/pipeline/run",
+        {
+            "mode": "cleanup",
+            "cleanup": {"inputs": [str(pdf)], "output": str(tmp / "out.md")},
+        },
+    )
+    assert status == 409
+    assert "Уже выполняется" in payload["error"]
+    assert "Очистка PDF" in payload["error"]
 
 
 def test_journal_dry_run_job_end_to_end(server):

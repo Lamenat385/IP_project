@@ -47,11 +47,13 @@ function elapsedSeconds(job) {
 }
 
 export class JobConsole {
-  constructor({ container, tab, onFinished = null, onStarted = null }) {
+  constructor({ container, tab, onFinished = null, onStarted = null, onActiveChange = null }) {
     this.container = container;
     this.tab = tab;
     this.onFinished = onFinished;
     this.onStarted = onStarted;
+    this.onActiveChange = onActiveChange;
+    this.activeReported = false;
     this.currentId = null;
     this.job = null;
     this.timer = null;
@@ -60,6 +62,20 @@ export class JobConsole {
     this.history = [];
     this.renderShell();
     this.refreshHistory({ autoSelect: true });
+  }
+
+  setActive(active) {
+    const value = Boolean(active);
+    const changed = this.activeReported !== value;
+    this.activeReported = value;
+    this.historySelect.disabled = value;
+    if (changed && typeof this.onActiveChange === "function") {
+      try {
+        this.onActiveChange(value);
+      } catch (err) {
+        console.error("job active callback failed", err);
+      }
+    }
   }
 
   renderShell() {
@@ -139,6 +155,8 @@ export class JobConsole {
     if (autoSelect && !this.currentId && this.history.length) {
       const latest = this.history[0];
       this.selectJob(latest.id, { trackActive: ACTIVE.has(latest.status) });
+    } else if (!this.currentId) {
+      this.setActive(false);
     }
   }
 
@@ -152,8 +170,10 @@ export class JobConsole {
     const token = this.pollToken;
     if (ACTIVE.has(job.status)) {
       this.trackedActiveId = job.id;
+      this.setActive(true);
       this.startPolling(job.id, token);
     } else {
+      this.setActive(false);
       this.fetchOnce(job.id, token);
     }
     this.refreshHistory();
@@ -168,6 +188,9 @@ export class JobConsole {
     if (summary) this.renderJob({ ...summary, log_tail: "" });
     if (trackActive && summary && ACTIVE.has(summary.status)) {
       this.trackedActiveId = id;
+      this.setActive(true);
+    } else if (summary && !ACTIVE.has(summary.status) && !this.trackedActiveId) {
+      this.setActive(false);
     }
     if (summary && ACTIVE.has(summary.status)) {
       this.startPolling(id, token);
@@ -202,20 +225,31 @@ export class JobConsole {
       }
       this.timer = null;
       if (this.trackedActiveId === job.id) {
-        this.trackedActiveId = null;
-        this.refreshHistory();
-        if (typeof this.onFinished === "function") {
-          try {
-            await this.onFinished(job);
-          } catch (err) {
-            console.error("job finish callback failed", err);
-          }
-        }
+        await this.handleActiveFinished(job);
       } else {
         this.refreshHistory();
       }
     };
     this.timer = setTimeout(tick, 60);
+  }
+
+  async handleActiveFinished(job) {
+    if (!job || this.trackedActiveId !== job.id) return;
+    this.trackedActiveId = null;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.pollToken += 1;
+    this.setActive(false);
+    this.refreshHistory();
+    if (typeof this.onFinished === "function") {
+      try {
+        await this.onFinished(job);
+      } catch (err) {
+        console.error("job finish callback failed", err);
+      }
+    }
   }
 
   async cancelCurrent() {
@@ -224,7 +258,12 @@ export class JobConsole {
     try {
       const data = await api("POST", `/api/jobs/${encodeURIComponent(this.currentId)}/cancel`);
       toast("Запрошена остановка задания", "info");
-      if (data && data.job) this.renderJob({ ...this.job, ...data.job, log_tail: this.job?.log_tail || "" });
+      if (data && data.job) {
+        this.renderJob({ ...this.job, ...data.job, log_tail: this.job?.log_tail || "" });
+        if (!ACTIVE.has(data.job.status)) {
+          await this.handleActiveFinished({ ...this.job, ...data.job });
+        }
+      }
     } catch (err) {
       toast(err.message, "error");
     } finally {
@@ -234,6 +273,7 @@ export class JobConsole {
 
   renderError(message) {
     this.rootEl.classList.remove("job-empty");
+    this.setActive(false);
     this.labelEl.textContent = "—";
     this.statusSlot.innerHTML = `<span class="badge badge-error">ошибка</span>`;
     this.elapsedEl.textContent = "";

@@ -112,6 +112,16 @@ export async function initJournalTab(root) {
   let sources = null;
   let jobConsole = null;
   let busy = false;
+  let activeJob = false;
+
+  function updateActionButtons() {
+    const blocked = busy || activeJob;
+    Object.values(buttons).forEach((btn) => { btn.disabled = blocked; });
+    buttons.both.textContent = activeJob ? "⏳ Выполняется…" : "▶ Очистить и сформировать журнал";
+    buttons.both.title = activeJob
+      ? "Дождитесь завершения текущего задания или остановите его в блоке «Выполнение»"
+      : "";
+  }
 
   function cleanupValues() { return cleanupCtrl ? cleanupCtrl.values : {}; }
   function journalValues() { return journalCtrl ? journalCtrl.values : {}; }
@@ -400,9 +410,9 @@ export async function initJournalTab(root) {
   });
 
   async function runPipeline(mode) {
-    if (busy || !cleanupCtrl || !journalCtrl) return;
+    if (busy || activeJob || !cleanupCtrl || !journalCtrl) return;
     busy = true;
-    Object.values(buttons).forEach((btn) => { btn.disabled = true; });
+    updateActionButtons();
     try {
       let payload;
       if (mode === "cleanup") {
@@ -420,7 +430,7 @@ export async function initJournalTab(root) {
       toast(err.message, "error", 7000);
     } finally {
       busy = false;
-      Object.values(buttons).forEach((btn) => { btn.disabled = false; });
+      updateActionButtons();
     }
   }
 
@@ -471,6 +481,10 @@ export async function initJournalTab(root) {
     jobConsole = new JobConsole({
       container: $("#journal-job"),
       tab: "journal",
+      onActiveChange: (active) => {
+        activeJob = active;
+        updateActionButtons();
+      },
       onFinished: async (job) => {
         await Promise.all([refreshOverview(), refreshSources()]);
         if (job.status === "succeeded") toast("Задание выполнено успешно", "success");
@@ -482,6 +496,7 @@ export async function initJournalTab(root) {
     buttons.cleanup.addEventListener("click", () => runPipeline("cleanup"));
     buttons.journal.addEventListener("click", () => runPipeline("journal"));
     buttons.both.addEventListener("click", () => runPipeline("both"));
+    updateActionButtons();
   } catch (err) {
     cleanupFormHost.innerHTML = `<div class="alert alert-error">Не удалось загрузить настройки: ${esc(err.message)}</div>`;
     toast(`Ошибка загрузки очистки/журнала: ${err.message}`, "error", 7000);

@@ -64,6 +64,10 @@ pip install -e .                # editable; package lives under source/
   iterating on cleanup without re-running docling).
 - Defaults/behavior: md output inserts `# <stem>` + `<!-- source: ... -->` per
   doc and `\n\n---\n\n` separators; `--split` writes per-doc files next to `-o`.
+  The combined output is streamed to a temp file next to `-o` and atomically
+  replaced at the end; `converter.release_memory()` runs per PDF (gc +
+  `torch.cuda.empty_cache()`). Dashboard jobs are serialized (one active job,
+  HTTP 409 on concurrent start) to avoid multi-process GPU/RAM OOM.
 - Exit codes: `2` = no documents found, `1` = nothing converted. A failure on one
   document logs and continues (`cli.py:239`); use `-v` for tracebacks.
 - EasyOCR is an optional extra (`pip install -e ".[easyocr]"`); GPU needs a CUDA
@@ -154,8 +158,10 @@ module_database_maker\.venv\Scripts\python.exe -m pytest -q   # from module_web/
   (3) `kb.py` operations (`build`/`add`/`merge`/`check`) + read-only analytics
   (SVG/HTML charts, treemap, interactive tree, node/record viewers, FTS5 search).
 - `source/web/jobs.py`: background job manager, chained steps, log tail, cancel,
-  persisted metadata/logs under `module_web/data/jobs/` (gitignored).
-  `source/web/analytics.py` opens SQLite read-only (`mode=ro`); never writes.
+  persisted metadata/logs under `module_web/data/jobs/` (gitignored); only one
+  job may be active at a time (`JobConflictError` → HTTP 409), and the UI
+  disables run buttons while a job is active. `source/web/analytics.py` opens
+  SQLite read-only (`mode=ro`); never writes.
 - `source/web/{searcher,pipeline,kbops}.py`: settings schemas, validation and
   CLI builders; `presets.py`: named presets in `module_web/data/presets.json`.
 - Frontend: `static/js/{api,charts,forms,jobs,tab-searcher,tab-journal,tab-db,app}.js`,

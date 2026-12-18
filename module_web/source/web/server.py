@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import analytics, kbops, pipeline, searcher
-from .jobs import JobManager
+from .jobs import JobConflictError, JobManager
 from .paths import (
     DEFAULT_KNOWLEDGE_DB,
     DEFAULT_LLM_URL,
@@ -531,6 +531,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(status, payload, head_only=head_only)
         except HttpError as exc:
             self._send_json(exc.status, {"error": exc.message}, head_only=head_only)
+        except JobConflictError as exc:
+            self._send_json(409, {"error": str(exc)}, head_only=head_only)
         except SettingsError as exc:
             self._send_json(400, {"error": str(exc)}, head_only=head_only)
         except FileNotFoundError as exc:
