@@ -197,7 +197,7 @@ def test_repair_prompt_without_issue_text_still_renders(make_block):
 
 def test_prompt_version_is_a_string_version():
     assert isinstance(PROMPT_VERSION, str)
-    assert PROMPT_VERSION == "6"
+    assert PROMPT_VERSION == "8"
 
 
 def test_system_prompt_covers_the_contract_rules():
@@ -268,6 +268,12 @@ def test_system_prompt_requires_complete_skills():
     assert "услови" in lowered or "критери" in lowered
     assert "голый глагол" in lowered
     assert "амперметр" in lowered
+    # Exercises/tasks are actionable skills, not discarded as "theory-free".
+    assert "упражнения без теории" not in lowered
+    assert "обязательно извлеки соответствующее умение" in lowered
+    assert "не пропускай умение" in lowered
+    assert "не возвращай пустой массив, если в блоке есть задание" in lowered
+    assert "законченные определения" in lowered
 
 
 def test_system_prompt_keeps_conditions_and_exceptions_for_rules():
