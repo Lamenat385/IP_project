@@ -81,7 +81,7 @@ class RunConfig:
     max_steps: int = 6
     max_tool_calls: int = 4
     max_context_chars: int = 6000
-    max_tokens: int = 4096
+    max_tokens: int = 16384
     temperature: float = 0.0
     seed: int | None = 42
     require_tool_use: bool = True

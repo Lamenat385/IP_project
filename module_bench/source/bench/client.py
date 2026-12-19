@@ -95,7 +95,7 @@ class LLMClient:
         model: str = "",
         *,
         timeout: float = 180.0,
-        max_tokens: int = 1536,
+        max_tokens: int = 16384,
         temperature: float = 0.0,
         seed: int | None = 42,
         retries: int = 1,

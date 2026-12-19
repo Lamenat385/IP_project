@@ -103,8 +103,8 @@ def _add_run_args(parser: argparse.ArgumentParser) -> None:
         default=6000,
         help="Единый бюджет символов на наблюдения инструментов (RAG и DB)",
     )
-    parser.add_argument("--max-tokens", type=int, default=4096, help="Максимум токенов ответа агента (по умолчанию 4096, чтобы не обрезать сложные развёрнутые решения)")
-    parser.add_argument("--judge-max-tokens", type=int, default=1536, help="Максимум токенов ответа LLM-судьи")
+    parser.add_argument("--max-tokens", type=int, default=16384, help="Максимум токенов ответа агента (по умолчанию 16384)")
+    parser.add_argument("--judge-max-tokens", type=int, default=16384, help="Максимум токенов ответа LLM-судьи (по умолчанию 16384)")
     parser.add_argument("--temperature", type=float, default=0.0, help="Температура генерации")
     parser.add_argument("--seed", type=int, default=42, help="Seed генерации")
     parser.add_argument("--chunk-size", type=int, default=1000, help="Размер чанка cleaned.md для RAG")
@@ -233,7 +233,7 @@ def _run_configs(args: argparse.Namespace, selected: list[Any], out_dir: Path) -
             "require_tool_use": not bool(getattr(args, "allow_tool_skip", False)),
             "max_context_chars": args.max_context_chars,
             "max_tokens": args.max_tokens,
-            "judge_max_tokens": getattr(args, "judge_max_tokens", 1536),
+            "judge_max_tokens": getattr(args, "judge_max_tokens", 16384),
             "temperature": args.temperature,
             "seed": args.seed,
             "chunk_size": args.chunk_size,
@@ -372,8 +372,8 @@ def _add_judge_args(parser: argparse.ArgumentParser) -> None:
         default="auto",
         help="Режим JSON-ответа судьи: auto = json_object при API-ключе, иначе json_schema",
     )
-    parser.add_argument("--max-tokens", type=int, default=1536, help="Максимум токенов судьи")
-    parser.add_argument("--judge-max-tokens", type=int, default=1536, help="Максимум токенов судьи (приоритетнее --max-tokens)")
+    parser.add_argument("--max-tokens", type=int, default=16384, help="Максимум токенов судьи")
+    parser.add_argument("--judge-max-tokens", type=int, default=16384, help="Максимум токенов судьи (приоритетнее --max-tokens)")
     parser.add_argument("--seed", type=int, default=42, help="Seed судьи")
 
 

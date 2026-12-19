@@ -122,8 +122,8 @@
   резервируются под финальный ответ: инструменты отключаются, модели
   отправляется напоминание сформулировать ответ по уже полученным данным —
   так сложная задача не остаётся без ответа;
-- `temperature=0`, `seed=42`, `max_tokens=4096` для ответа агента и
-  `judge_max_tokens=1536` для судьи по умолчанию.
+- `temperature=0`, `seed=42`, `max_tokens=16384` для ответа агента и
+  `judge_max_tokens=16384` для судьи по умолчанию.
 
 ### RAG (`rag`)
 
@@ -270,8 +270,8 @@ python bench.py pipeline --ids B047 --configs clean rag db --out-dir runs\eval_b
 | `--max-steps`, `--max-tool-calls` | 6, 4 | лимиты агентского цикла |
 | `--allow-tool-skip` | выкл. | разрешить RAG/DB отвечать без единого вызова инструмента |
 | `--max-context-chars` | 6000 | единый бюджет контекста инструментов RAG и DB |
-| `--max-tokens`, `--temperature`, `--seed` | 4096, 0.0, 42 | параметры генерации ответа агента |
-| `--judge-max-tokens` | 1536 | максимум токенов ответа судьи (для `judge`/`pipeline`) |
+| `--max-tokens`, `--temperature`, `--seed` | 16384, 0.0, 42 | параметры генерации ответа агента |
+| `--judge-max-tokens` | 16384 | максимум токенов ответа судьи (для `judge`/`pipeline`) |
 | `--judge-url`, `--judge-api-key-env`, `--judge-json-mode` | — | внешний OpenAI-совместимый API судьи (Polza.ai и т.п.) |
 | `--chunk-size`, `--overlap`, `--rag-top-k` | 1000, 150, 5 | параметры RAG |
 | `--db-limit` | 5 | `limit` по умолчанию для `search_knowledge` |

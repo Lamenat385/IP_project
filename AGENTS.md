@@ -167,7 +167,7 @@ python bench.py report --run-dir runs\eval_001
   (no network/model calls); real evaluation is LLM-judge only. Judge can use an
   external OpenAI-compatible API via `--judge-url`, `--judge-model`,
   `--judge-api-key-env` (never commit keys), `--judge-json-mode`; default
-  agent `--max-tokens` 4096, judge 1536.
+  agent `--max-tokens` 16384, judge 16384.
 - RAG/DB require at least one real tool call per task (harness nudges up to 2
   times, `tool_nudges`; `--allow-tool-skip` disables); the last step / tool
   budget exhaustion forces a final answer. Real run outputs (ignored):
