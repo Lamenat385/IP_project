@@ -860,6 +860,19 @@ details[open] > .advanced-summary::before { transform: rotate(90deg); }
 .op-field { display: flex; flex-direction: column; gap: 5px; }
 .op-hints { margin-top: 2px; }
 .op-card .btn.primary { margin-top: 4px; align-self: flex-start; }
+.path-note {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.05);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.selected-row { background: rgba(96, 165, 250, 0.12); }
 .db-hint-group { display: inline-flex; align-items: center; gap: 4px; padding: 2px 3px 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: rgba(148, 163, 184, 0.08); font-size: 11.5px; }
 .db-hint-name { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 

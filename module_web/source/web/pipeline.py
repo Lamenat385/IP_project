@@ -7,20 +7,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import workspace
 from .paths import (
-    DEFAULT_DM_DATA,
-    DEFAULT_DM_INPUT,
     DEFAULT_LLM_URL,
-    DEFAULT_PDF2MD_CACHE,
-    DEFAULT_PDF2MD_DOCS,
-    DEFAULT_PDF2MD_OUTPUT,
-    DEFAULT_SEARCHER_DOWNLOADS,
     MODULE_DB_MAKER,
     MODULE_PDF2MD,
-    display_path,
-    file_info,
-    iso_mtime,
-    list_files,
     module_python,
     resolve_optional_path,
     resolve_path,
@@ -39,20 +30,13 @@ from .validation import (
 # cleanup (docconvert) settings
 # --------------------------------------------------------------------------- #
 CLEANUP_DEFAULTS: dict[str, Any] = {
-    "inputs": [str(DEFAULT_PDF2MD_DOCS)],
-    "output": str(DEFAULT_PDF2MD_OUTPUT),
-    "format": "md",
-    "recursive": False,
-    "split": False,
-    "title": "",
     "ocr": "auto",
+    "formulas": True,
     "ocr_engine": "auto",
     "ocr_lang": "",
     "tables": True,
     "device": "auto",
-    "formulas": True,
     "pages": "",
-    "cache_dir": str(DEFAULT_PDF2MD_CACHE),
     "clean": True,
     "keep_headers_footers": False,
     "keep_repeated_lines": False,
@@ -67,6 +51,13 @@ CLEANUP_DEFAULTS: dict[str, Any] = {
     "verbosity": "normal",
 }
 
+CLEANUP_INTERNAL_DEFAULTS: dict[str, Any] = {
+    "format": "md",
+    "recursive": False,
+    "split": False,
+    "title": "",
+}
+
 _OCR_MODES = ["auto", "always", "never"]
 _OCR_ENGINES = ["auto", "rapidocr", "easyocr", "tesseract"]
 _DEVICES = ["auto", "cpu", "cuda"]
@@ -79,52 +70,14 @@ def cleanup_schema() -> dict[str, Any]:
         "scope": "cleanup",
         "title": "Очистка PDF → Markdown (module_pdf2md)",
         "description": (
-            "docling-конвертация PDF с OCR/формулами и двухэтапной очисткой "
-            "(колонтитулы, оглавление, переносы, мусор, LaTeX)."
+            "PDF из общей папки workspace/pdfs очищаются в workspace/cleaned/cleaned.md "
+            "(docling: OCR, формулы, очистка). Выбор файлов и путей не требуется."
         ),
         "defaults": dict(CLEANUP_DEFAULTS),
         "groups": [
             {
-                "id": "io",
-                "title": "Вход и выход",
-                "fields": [
-                    {
-                        "key": "inputs",
-                        "label": "PDF-файлы и/или папки",
-                        "type": "list",
-                        "rows": 3,
-                        "placeholder": "C:\\...\\module_pdf2md\\docs",
-                        "help": "Один путь в строке. Папки раскрываются в PDF; --recursive включает подпапки.",
-                    },
-                    {
-                        "key": "output",
-                        "label": "Выходной файл",
-                        "type": "path",
-                        "help": "Итоговый очищенный .md/.txt (в режиме «Очистка → Журнал» он станет входом журнала).",
-                    },
-                    {
-                        "key": "format",
-                        "label": "Формат",
-                        "type": "select",
-                        "options": [
-                            {"value": "md", "label": "Markdown (.md)"},
-                            {"value": "txt", "label": "Текст (.txt)"},
-                        ],
-                    },
-                    {"key": "recursive", "label": "Рекурсивно по папкам", "type": "bool", "advanced": True},
-                    {
-                        "key": "split",
-                        "label": "Дополнительно сохранить по файлу на документ",
-                        "advanced": True,
-                        "type": "bool",
-                        "help": "Рядом с выходным файлом появятся <имя>.md/.txt.",
-                    },
-                    {"key": "title", "label": "Заголовок итогового файла", "type": "text", "placeholder": "необязательно", "advanced": True},
-                ],
-            },
-            {
                 "id": "extraction",
-                "title": "OCR и извлечение",
+                "title": "Распознавание",
                 "fields": [
                     {
                         "key": "ocr",
@@ -135,6 +88,12 @@ def cleanup_schema() -> dict[str, Any]:
                             {"value": "always", "label": "always — полностраничный OCR"},
                             {"value": "never", "label": "never — без OCR"},
                         ],
+                    },
+                    {
+                        "key": "formulas",
+                        "label": "Распознавать формулы (LaTeX)",
+                        "type": "bool",
+                        "help": "Главный источник времени выполнения; отключение ускоряет конвертацию.",
                     },
                     {
                         "key": "ocr_engine",
@@ -149,9 +108,14 @@ def cleanup_schema() -> dict[str, Any]:
                         "advanced": True,
                         "type": "text",
                         "placeholder": "ru, en",
-                        "help": "Через запятую или пробел: ru, en (для easyocr/tesseract) или cyrillic (rapidocr).",
+                        "help": "Через запятую или пробел: ru, en (easyocr/tesseract) или cyrillic (rapidocr).",
                     },
-                    {"key": "tables", "label": "Распознавать таблицы", "type": "bool", "advanced": True},
+                    {
+                        "key": "tables",
+                        "label": "Распознавать таблицы",
+                        "advanced": True,
+                        "type": "bool",
+                    },
                     {
                         "key": "device",
                         "label": "Устройство",
@@ -161,26 +125,12 @@ def cleanup_schema() -> dict[str, Any]:
                         "options": [{"value": value, "label": value} for value in _DEVICES],
                     },
                     {
-                        "key": "formulas",
-                        "label": "Распознавать формулы (LaTeX)",
-                        "type": "bool",
-                        "help": "Главный источник времени выполнения; отключение ускоряет конвертацию.",
-                    },
-                    {
                         "key": "pages",
                         "label": "Диапазон страниц",
                         "advanced": True,
                         "type": "text",
                         "placeholder": "1-20 или 5",
                         "help": "Пусто — все страницы.",
-                    },
-                    {
-                        "key": "cache_dir",
-                        "label": "Папка кэша docling",
-                        "advanced": True,
-                        "type": "path",
-                        "nullable": True,
-                        "placeholder": "пусто — без кэша",
                     },
                 ],
             },
@@ -194,16 +144,16 @@ def cleanup_schema() -> dict[str, Any]:
                         "type": "bool",
                         "help": "Выкл. = --no-clean (отключает все правила очистки).",
                     },
-                    {"key": "keep_headers_footers", "advanced": True, "label": "Оставлять колонтитулы", "type": "bool"},
-                    {"key": "keep_repeated_lines", "advanced": True, "label": "Оставлять повторяющиеся строки", "type": "bool"},
-                    {"key": "drop_toc", "advanced": True, "label": "Удалять оглавление (TOC)", "type": "bool"},
-                    {"key": "dehyphenate", "advanced": True, "label": "Склеивать переносы слов", "type": "bool"},
-                    {"key": "keep_page_numbers", "advanced": True, "label": "Оставлять номера страниц", "type": "bool"},
-                    {"key": "keep_noise", "advanced": True, "label": "Оставлять строки-шум", "type": "bool"},
-                    {"key": "keep_references", "advanced": True, "label": "Оставлять список литературы", "type": "bool"},
-                    {"key": "collapse_whitespace", "advanced": True, "label": "Схлопывать пробелы и пустые строки", "type": "bool"},
-                    {"key": "fix_symbols", "advanced": True, "label": "Чинить символы (≠, ′, «» и HTML-сущности)", "type": "bool"},
-                    {"key": "sanitize_formulas", "advanced": True, "label": "Чистить LaTeX-формулы", "type": "bool"},
+                    {"key": "keep_headers_footers", "label": "Оставлять колонтитулы", "advanced": True, "type": "bool"},
+                    {"key": "keep_repeated_lines", "label": "Оставлять повторяющиеся строки", "advanced": True, "type": "bool"},
+                    {"key": "drop_toc", "label": "Удалять оглавление (TOC)", "advanced": True, "type": "bool"},
+                    {"key": "dehyphenate", "label": "Склеивать переносы слов", "advanced": True, "type": "bool"},
+                    {"key": "keep_page_numbers", "label": "Оставлять номера страниц", "advanced": True, "type": "bool"},
+                    {"key": "keep_noise", "label": "Оставлять строки-шум", "advanced": True, "type": "bool"},
+                    {"key": "keep_references", "label": "Оставлять список литературы", "advanced": True, "type": "bool"},
+                    {"key": "collapse_whitespace", "label": "Схлопывать пробелы и пустые строки", "advanced": True, "type": "bool"},
+                    {"key": "fix_symbols", "label": "Чинить символы (≠, ′, «» и HTML-сущности)", "advanced": True, "type": "bool"},
+                    {"key": "sanitize_formulas", "label": "Чистить LaTeX-формулы", "advanced": True, "type": "bool"},
                 ],
             },
             {
@@ -228,7 +178,7 @@ def cleanup_schema() -> dict[str, Any]:
             {
                 "id": "standard",
                 "label": "Рекомендуемый",
-                "description": "Значения docconvert по умолчанию + кэш docling.",
+                "description": "Значения docconvert по умолчанию + кэш docling в workspace.",
                 "values": {},
             },
             {
@@ -254,7 +204,13 @@ def cleanup_schema() -> dict[str, Any]:
 
 
 def cleanup_default_settings() -> dict[str, Any]:
-    return {**CLEANUP_DEFAULTS, "inputs": list(CLEANUP_DEFAULTS["inputs"])}
+    return {
+        **CLEANUP_INTERNAL_DEFAULTS,
+        **CLEANUP_DEFAULTS,
+        "inputs": [str(workspace.pdfs_dir())],
+        "output": str(workspace.cleaned_file()),
+        "cache_dir": str(workspace.docling_cache_dir()),
+    }
 
 
 def normalize_cleanup_settings(
@@ -278,7 +234,7 @@ def normalize_cleanup_settings(
     fmt = to_choice(merged.get("format"), "Формат", ("md", "txt"))
     output_raw = merged.get("output")
     if not output_raw:
-        output_raw = str(DEFAULT_PDF2MD_OUTPUT.with_suffix(f".{fmt}"))
+        output_raw = str(workspace.cleaned_file().with_suffix(f".{fmt}"))
     output = str(resolve_path(output_raw, base_dir=MODULE_PDF2MD))
 
     pages = to_text(merged.get("pages"), "Диапазон страниц")
@@ -394,13 +350,6 @@ def build_cleanup_command(
 # journal (module_database_maker run.py) settings
 # --------------------------------------------------------------------------- #
 JOURNAL_DEFAULTS: dict[str, Any] = {
-    "inputs": [str(DEFAULT_DM_INPUT)],
-    "data_dir": str(DEFAULT_DM_DATA),
-    "recursive": False,
-    "blocks_file": "",
-    "journal_file": "",
-    "state_file": "",
-    "log_dir": "",
     "llm_url": DEFAULT_LLM_URL,
     "model": "",
     "target_tokens": 1000,
@@ -420,6 +369,14 @@ JOURNAL_DEFAULTS: dict[str, Any] = {
     "max_summary_chars": 200,
     "min_text_chars": 20,
     "empty_streak_warn": 5,
+}
+
+JOURNAL_INTERNAL_DEFAULTS: dict[str, Any] = {
+    "recursive": False,
+    "blocks_file": "",
+    "journal_file": "",
+    "state_file": "",
+    "log_dir": "",
     "resume": False,
     "force": False,
     "rebuild_blocks": False,
@@ -435,33 +392,13 @@ _LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR"]
 def journal_schema() -> dict[str, Any]:
     return {
         "scope": "journal",
-        "title": "Формирование журнала (module_database_maker)",
+        "title": "Новый журнал (module_database_maker)",
         "description": (
-            "Разбиение очищенного текста на блоки и извлечение атомарных записей "
-            "(факт/закон/умение) локальной LLM в append-only journal.jsonl."
+            "Каждый запуск создаёт новый журнал в workspace/journals/<journal_id>/ "
+            "из workspace/cleaned/cleaned.md. Предыдущие журналы сохраняются."
         ),
-        "defaults": {**JOURNAL_DEFAULTS, "inputs": list(JOURNAL_DEFAULTS["inputs"])},
+        "defaults": dict(JOURNAL_DEFAULTS),
         "groups": [
-            {
-                "id": "paths",
-                "title": "Вход и данные",
-                "fields": [
-                    {
-                        "key": "inputs",
-                        "label": "Входные .md/.txt (файлы или папки)",
-                        "type": "list",
-                        "rows": 3,
-                        "help": "Один путь в строке. В режиме «Очистка → Журнал» сюда автоматически подставляется выход очистки.",
-                    },
-                    {
-                        "key": "data_dir",
-                        "label": "Рабочая папка (data-dir)",
-                        "type": "path",
-                        "help": "Здесь лежат blocks.json, journal.jsonl, state.json и logs/ (если не переопределены ниже).",
-                    },
-                    {"key": "recursive", "label": "Рекурсивно по папкам", "type": "bool", "advanced": True},
-                ],
-            },
             {
                 "id": "model",
                 "title": "Модель",
@@ -527,60 +464,6 @@ def journal_schema() -> dict[str, Any]:
                     {"key": "empty_streak_warn", "label": "Предупреждать после N пустых блоков", "type": "int", "min": 0},
                 ],
             },
-            {
-                "id": "mode",
-                "title": "Режим запуска",
-                "fields": [
-                    {
-                        "key": "resume",
-                        "label": "Продолжить существующий запуск (--resume)",
-                        "advanced": True,
-                        "type": "bool",
-                        "help": "Требует совпадения модели, версии промпта, входов и параметров нарезки/grounding.",
-                    },
-                    {
-                        "key": "force",
-                        "label": "Перезапустить с бэкапом (--force)",
-                        "advanced": True,
-                        "type": "bool",
-                        "help": "Старые journal/state копируются в data/backup_<ts>/.",
-                    },
-                    {"key": "rebuild_blocks", "advanced": True, "label": "Пересобрать blocks.json", "type": "bool"},
-                    {"key": "retry_failed", "advanced": True, "label": "Повторить упавшие блоки", "type": "bool"},
-                    {
-                        "key": "limit",
-                        "label": "Лимит блоков",
-                        "type": "int",
-                        "min": 1,
-                        "nullable": True,
-                        "advanced": True,
-                        "placeholder": "без ограничения",
-                    },
-                    {
-                        "key": "dry_run",
-                        "label": "Dry-run (только нарезка блоков, без модели)",
-                        "type": "bool",
-                    },
-                    {
-                        "key": "log_level",
-                        "label": "Уровень логирования",
-                        "type": "select",
-                        "advanced": True,
-                        "options": [{"value": value, "label": value} for value in _LOG_LEVELS],
-                    },
-                ],
-            },
-            {
-                "id": "override_paths",
-                "title": "Переопределение путей (необязательно)",
-                "advanced": True,
-                "fields": [
-                    {"key": "blocks_file", "label": "blocks.json", "type": "path", "nullable": True, "placeholder": "data_dir/blocks.json"},
-                    {"key": "journal_file", "label": "journal.jsonl", "type": "path", "nullable": True, "placeholder": "data_dir/journal.jsonl"},
-                    {"key": "state_file", "label": "state.json", "type": "path", "nullable": True, "placeholder": "data_dir/state.json"},
-                    {"key": "log_dir", "label": "Папка логов", "type": "path", "nullable": True, "placeholder": "data_dir/logs"},
-                ],
-            },
         ],
         "presets": [
             {
@@ -590,16 +473,10 @@ def journal_schema() -> dict[str, Any]:
                 "values": {},
             },
             {
-                "id": "blocks_only",
-                "label": "Только нарезка блоков (dry-run)",
-                "description": "Строит blocks.json без вызовов модели и журнала.",
-                "values": {"dry_run": True, "rebuild_blocks": True},
-            },
-            {
                 "id": "draft",
                 "label": "Черновик (5 блоков)",
-                "description": "Обработать только первые 5 блоков, перезапуск с бэкапом.",
-                "values": {"limit": 5, "force": True},
+                "description": "Обработать только первые 5 блоков нового журнала.",
+                "values": {"limit": 5},
             },
             {
                 "id": "dense",
@@ -612,7 +489,12 @@ def journal_schema() -> dict[str, Any]:
 
 
 def journal_default_settings() -> dict[str, Any]:
-    return {**JOURNAL_DEFAULTS, "inputs": list(JOURNAL_DEFAULTS["inputs"])}
+    return {
+        **JOURNAL_INTERNAL_DEFAULTS,
+        **JOURNAL_DEFAULTS,
+        "inputs": [str(workspace.cleaned_file())],
+        "data_dir": str(workspace.journals_dir()),
+    }
 
 
 def normalize_journal_settings(
@@ -754,295 +636,30 @@ def build_journal_command(
 
 
 # --------------------------------------------------------------------------- #
-# Journal overview / state
+# Journal overview / workspace helpers
 # --------------------------------------------------------------------------- #
-_TOKEN_RE = re.compile(r"[_\W]+", re.UNICODE)
-
-
-def _dedup_key(text: str, label: str) -> str:
-    normalized = _TOKEN_RE.sub(" ", (text or "").casefold().replace("ё", "е"))
-    return " ".join(normalized.split()) + "\x1f" + label
-
-
-def journal_paths(
-    data_dir_value: Any = None,
-    journal_value: Any = None,
-    state_value: Any = None,
-    blocks_value: Any = None,
-) -> dict[str, Path]:
-    data_dir = (
-        resolve_path(data_dir_value, base_dir=MODULE_DB_MAKER)
-        if data_dir_value
-        else DEFAULT_DM_DATA
-    )
-    journal = (
-        resolve_path(journal_value, base_dir=MODULE_DB_MAKER)
-        if journal_value
-        else data_dir / "journal.jsonl"
-    )
-    state = (
-        resolve_path(state_value, base_dir=MODULE_DB_MAKER)
-        if state_value
-        else data_dir / "state.json"
-    )
-    blocks = (
-        resolve_path(blocks_value, base_dir=MODULE_DB_MAKER)
-        if blocks_value
-        else data_dir / "blocks.json"
-    )
-    return {"data_dir": data_dir, "journal": journal, "state": state, "blocks": blocks}
-
-
 def journal_overview(
     *,
     data_dir: str | None = None,
     journal: str | None = None,
     state: str | None = None,
     blocks: str | None = None,
+    journal_id: str | None = None,
 ) -> dict[str, Any]:
-    paths = journal_paths(data_dir, journal, state, blocks)
-    journal_path = paths["journal"]
-    labels = {"факт": 0, "закон": 0, "умение": 0}
-    total = 0
-    malformed = 0
-    unique_keys: set[str] = set()
-    docs: dict[str, int] = {}
-    blocks_seen: set[str] = set()
-    recent: list[dict[str, Any]] = []
-    created_min = ""
-    created_max = ""
-    total_chars = 0
-    if journal_path.exists() and journal_path.is_file():
-        try:
-            with journal_path.open("r", encoding="utf-8", errors="replace") as handle:
-                for raw_line in handle:
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    try:
-                        item = json.loads(line)
-                    except ValueError:
-                        malformed += 1
-                        continue
-                    if not isinstance(item, dict):
-                        malformed += 1
-                        continue
-                    total += 1
-                    label = str(item.get("label") or "")
-                    labels[label] = labels.get(label, 0) + 1
-                    summary = str(item.get("summary") or "")
-                    text = str(item.get("text") or "")
-                    total_chars += len(text)
-                    unique_keys.add(_dedup_key(text, label))
-                    block_id = str(item.get("block_id") or "")
-                    if block_id:
-                        blocks_seen.add(block_id)
-                    position = item.get("position") if isinstance(item.get("position"), dict) else {}
-                    doc = str(position.get("doc") or "")
-                    if doc:
-                        docs[doc] = docs.get(doc, 0) + 1
-                    created = str(item.get("created_at") or "")
-                    if created:
-                        created_min = created if not created_min else min(created_min, created)
-                        created_max = created if not created_max else max(created_max, created)
-                    recent.append(
-                        {
-                            "id": str(item.get("id") or ""),
-                            "label": label,
-                            "summary": summary[:160],
-                            "doc": doc,
-                            "block_id": block_id,
-                        }
-                    )
-                    if len(recent) > 8:
-                        recent.pop(0)
-        except OSError:
-            pass
+    """Return the overview of one journal (workspace id, explicit dir, or latest)."""
 
-    state_payload: dict[str, Any] | None = None
-    state_path = paths["state"]
-    if state_path.exists() and state_path.is_file():
-        try:
-            raw_state = json.loads(state_path.read_text(encoding="utf-8"))
-            if isinstance(raw_state, dict):
-                state_payload = raw_state
-        except (OSError, ValueError):
-            state_payload = None
-
-    blocks_summary: dict[str, Any] | None = None
-    blocks_path = paths["blocks"]
-    if blocks_path.exists() and blocks_path.is_file():
-        try:
-            raw_blocks = json.loads(blocks_path.read_text(encoding="utf-8"))
-            if isinstance(raw_blocks, dict):
-                doc_list = raw_blocks.get("documents") or []
-                block_list = raw_blocks.get("blocks") or []
-                blocks_summary = {
-                    "version": raw_blocks.get("version"),
-                    "created_at": raw_blocks.get("created_at"),
-                    "input_sha256": raw_blocks.get("input_sha256"),
-                    "documents": len(doc_list) if isinstance(doc_list, list) else 0,
-                    "document_names": [
-                        str(doc.get("name") or doc.get("path") or "")
-                        for doc in (doc_list if isinstance(doc_list, list) else [])
-                    ][:10],
-                    "blocks": len(block_list) if isinstance(block_list, list) else 0,
-                    "options": raw_blocks.get("options"),
-                    "input_paths": raw_blocks.get("input_paths"),
-                }
-        except (OSError, ValueError):
-            blocks_summary = None
-
-    state_summary: dict[str, Any] | None = None
-    if state_payload is not None:
-        state_summary = {
-            "run_id": state_payload.get("run_id"),
-            "model": state_payload.get("model"),
-            "prompt_version": state_payload.get("prompt_version"),
-            "processed": state_payload.get("processed"),
-            "records": state_payload.get("records"),
-            "last_block_id": state_payload.get("last_block_id"),
-            "next_index": state_payload.get("next_index"),
-            "failed_blocks": len(state_payload.get("failed_blocks") or []),
-            "finished": bool(state_payload.get("finished", False)),
-            "started_at": state_payload.get("started_at"),
-            "updated_at": state_payload.get("updated_at"),
-            "options": state_payload.get("options"),
-        }
-
-    journal_info = file_info(journal_path)
-    return {
-        "paths": {
-            "data_dir": str(paths["data_dir"]),
-            "data_dir_display": display_path(paths["data_dir"]),
-            "journal": str(journal_path),
-            "journal_display": display_path(journal_path),
-            "state": str(state_path),
-            "blocks": str(blocks_path),
-        },
-        "journal": {
-            "exists": journal_info["exists"],
-            "size": journal_info["size"],
-            "mtime": journal_info["mtime"],
-            "records": total,
-            "unique": len(unique_keys),
-            "duplicates": max(0, total - len(unique_keys)),
-            "malformed": malformed,
-            "labels": labels,
-            "docs": len(docs),
-            "blocks_used": len(blocks_seen),
-            "total_chars": total_chars,
-            "created_min": created_min,
-            "created_max": created_max,
-            "by_doc": sorted(
-                ({"doc": name, "records": count} for name, count in docs.items()),
-                key=lambda item: (-item["records"], item["doc"]),
-            ),
-            "recent": recent,
-        },
-        "state": state_summary,
-        "blocks": blocks_summary,
-        "warnings": _journal_warnings(journal_info["exists"], total, state_summary),
-    }
-
-
-def _journal_warnings(exists: bool, records: int, state: dict[str, Any] | None) -> list[str]:
-    warnings: list[str] = []
-    if state is not None and not state.get("finished", False):
-        warnings.append(
-            "Найден незавершённый запуск (state.finished=false) — используйте --resume или --force."
-        )
-    if exists and records > 0 and state is None:
-        warnings.append(
-            "Журнал уже существует, а state.json отсутствует — без --force новый запуск будет отклонён."
-        )
-    if (exists and records > 0) and state is not None and state.get("finished", False):
-        warnings.append(
-            "Журнал уже сформирован; повторный запуск без --resume/--force будет отклонён (код 2)."
-        )
-    return warnings
-
-
-# --------------------------------------------------------------------------- #
-# Inventory for tab 2 quick pickers
-# --------------------------------------------------------------------------- #
-def _dir_summary(path: Path, suffixes: tuple[str, ...]) -> dict[str, Any]:
-    files: list[dict[str, Any]] = []
-    total_size = 0
-    if path.exists() and path.is_dir():
-        try:
-            for item in sorted(path.iterdir()):
-                if item.is_file() and item.suffix.lower() in suffixes:
-                    info = file_info(item)
-                    if info["exists"]:
-                        files.append({"name": item.name, "size": info["size"]})
-                        total_size += info["size"]
-        except OSError:
-            pass
-    return {
-        "path": str(path),
-        "display_path": display_path(path),
-        "exists": path.exists() and path.is_dir(),
-        "count": len(files),
-        "total_size": total_size,
-        "files": files[:12],
-    }
-
-
-def sources() -> dict[str, Any]:
-    pdf_dirs = [
-        _dir_summary(DEFAULT_SEARCHER_DOWNLOADS, (".pdf",)),
-        _dir_summary(DEFAULT_PDF2MD_DOCS, (".pdf",)),
-    ]
-    md_dirs = [
-        _dir_summary(DEFAULT_DM_DATA / "input", (".md", ".txt")),
-        _dir_summary(DEFAULT_DM_DATA / "input_math", (".md", ".txt")),
-    ]
-    md_files: list[dict[str, Any]] = []
-    for candidate in (
-        DEFAULT_PDF2MD_OUTPUT,
-        DEFAULT_PDF2MD_OUTPUT.with_suffix(".txt"),
-        DEFAULT_DM_DATA / "input" / "converted.md",
-    ):
-        info = file_info(candidate)
-        if info["exists"] and not info["is_dir"]:
-            md_files.append(
-                {
-                    "path": str(candidate),
-                    "display_path": display_path(candidate),
-                    "size": info["size"],
-                    "mtime": info["mtime"],
-                }
-            )
-    data_dirs: list[dict[str, Any]] = []
-    for candidate in (
-        DEFAULT_DM_DATA,
-        DEFAULT_DM_DATA / "input",
-        DEFAULT_DM_DATA / "input_math",
-        DEFAULT_DM_DATA.parent / "data_extra",
-    ):
-        if candidate.exists():
-            data_dirs.append(
-                {
-                    "path": str(candidate),
-                    "display_path": display_path(candidate),
-                    "is_dir": candidate.is_dir(),
-                }
-            )
-    return {
-        "pdf_dirs": pdf_dirs,
-        "md_dirs": md_dirs,
-        "md_files": md_files,
-        "defaults": {
-            "cleanup_output": str(DEFAULT_PDF2MD_OUTPUT),
-            "cleanup_output_display": display_path(DEFAULT_PDF2MD_OUTPUT),
-            "searcher_downloads": str(DEFAULT_SEARCHER_DOWNLOADS),
-            "searcher_downloads_display": display_path(DEFAULT_SEARCHER_DOWNLOADS),
-            "pdf2md_docs": str(DEFAULT_PDF2MD_DOCS),
-            "pdf2md_docs_display": display_path(DEFAULT_PDF2MD_DOCS),
-            "dm_input": str(DEFAULT_DM_INPUT),
-            "dm_input_display": display_path(DEFAULT_DM_INPUT),
-            "dm_data": str(DEFAULT_DM_DATA),
-            "dm_data_display": display_path(DEFAULT_DM_DATA),
-        },
-    }
+    if journal_id is not None:
+        directory = workspace.journal_dir(journal_id)
+    elif data_dir:
+        directory = resolve_path(data_dir, base_dir=MODULE_DB_MAKER)
+    else:
+        latest = workspace.latest_journal()
+        if latest is None:
+            return workspace.empty_journal_overview()
+        directory = Path(latest["dir"])
+    return workspace.scan_journal_dir(
+        directory,
+        journal_name=journal,
+        state_name=state,
+        blocks_name=blocks,
+    )

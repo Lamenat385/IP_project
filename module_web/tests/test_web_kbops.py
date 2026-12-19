@@ -141,7 +141,8 @@ def test_build_command_add_and_merge(tmp_path):
 
 
 def test_inventory_lists(tmp_path, make_kb, monkeypatch):
-    data_dir = tmp_path / "data"
+    monkeypatch.setenv("IP_WORKSPACE_DIR", str(tmp_path))
+    data_dir = tmp_path / "databases"
     data_dir.mkdir()
     good = make_kb(
         data_dir / "good.db",
@@ -153,12 +154,17 @@ def test_inventory_lists(tmp_path, make_kb, monkeypatch):
     )
     broken = data_dir / "broken.db"
     broken.write_bytes(b"not a sqlite database")
-    (data_dir / "journal.jsonl").write_text("{}\n", encoding="utf-8")
-    logs = data_dir / "logs"
+    journals_dir = tmp_path / "journals"
+    jdir = journals_dir / "journal_20260101_000000"
+    jdir.mkdir(parents=True)
+    (jdir / "journal.jsonl").write_text(
+        '{"id":"E1","label":"факт","summary":"s","text":"t","position":{"doc":"d.pdf"}}\n',
+        encoding="utf-8",
+    )
+    logs = journals_dir / "logs"
     logs.mkdir()
     (logs / "events_1.jsonl").write_text("{}\n", encoding="utf-8")
 
-    monkeypatch.setattr(kbops, "DEFAULT_DM_DATA", data_dir)
     dbs = kbops.list_databases()
     assert len(dbs) == 2
     by_name = {item["name"]: item for item in dbs}
@@ -169,4 +175,6 @@ def test_inventory_lists(tmp_path, make_kb, monkeypatch):
     assert by_name["broken.db"]["error"]
 
     journals = kbops.list_journals()
-    assert [item["name"] for item in journals] == ["journal.jsonl"]
+    assert [item["id"] for item in journals] == ["journal_20260101_000000"]
+    assert journals[0]["records"] == 1
+    assert journals[0]["state"] is None

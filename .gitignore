@@ -23,8 +23,9 @@ module_pdf2md/nikolskiy._matan_1.md
 # module_database_maker generated data (journal, blocks, logs)
 module_database_maker/data/
 
-# module_web runtime state (presets, job logs)
+# module_web runtime state (presets, job logs) and unified workspace
 module_web/data/
+workspace/
 
 # generated knowledge-tree databases (local, not committed)
 *.db

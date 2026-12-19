@@ -69,12 +69,7 @@ export async function initDbTab(root) {
           <label class="field-label" for="db-select">База знаний</label>
           <select id="db-select" class="input"></select>
         </div>
-        <div class="db-field grow-2">
-          <label class="field-label" for="db-path">Путь к БД</label>
-          <input type="text" id="db-path" class="input" spellcheck="false" autocomplete="off" placeholder="C:\\...\\module_database_maker\\data\\knowledge.db">
-        </div>
         <div class="db-toolbar-actions">
-          <button type="button" class="btn primary" id="db-load">Загрузить</button>
           <button type="button" class="btn ghost" id="db-check">Проверить</button>
           <span id="db-health" class="badge badge-muted">—</span>
         </div>
@@ -97,7 +92,6 @@ export async function initDbTab(root) {
   const operationsPanel = $("#db-panel-operations");
   const searchPanel = $("#db-panel-search");
   const dbSelect = $("#db-select");
-  const dbPathInput = $("#db-path");
   const dbMeta = $("#db-meta");
   const healthBadge = $("#db-health");
 
@@ -129,27 +123,29 @@ export async function initDbTab(root) {
     const data = await api("GET", "/api/kb/databases");
     dbData = data;
     populateDbSelect();
-    renderOperationHints();
-    updateOperationDatalists();
+    populateOperationSelects();
   }
 
   function populateDbSelect() {
-    const options = ['<option value="__custom__">Другой путь…</option>'];
-    for (const item of dbData.databases || []) {
+    const databases = dbData.databases || [];
+    if (!databases.length) {
+      dbSelect.innerHTML = `<option value="">Базы пока не созданы</option>`;
+      dbSelect.disabled = true;
+      return;
+    }
+    dbSelect.disabled = false;
+    dbSelect.innerHTML = databases.map((item) => {
       const summary = item.summary;
       const detail = summary
         ? `${formatNumber(summary.records)} зап. · ${formatNumber(summary.nodes)} узл.`
         : (item.error || "не читается");
-      options.push(`<option value="${esc(item.path)}">${esc(item.name)} — ${esc(detail)}</option>`);
+      return `<option value="${esc(item.path)}">${esc(item.name)} — ${esc(detail)}</option>`;
+    }).join("");
+    if (currentDbPath && databases.some((item) => item.path === currentDbPath)) {
+      dbSelect.value = currentDbPath;
+    } else {
+      dbSelect.value = databases[0].path;
     }
-    dbSelect.innerHTML = options.join("");
-    syncSelectToPath();
-  }
-
-  function syncSelectToPath() {
-    const value = dbPathInput.value.trim();
-    const match = (dbData.databases || []).find((item) => item.path === value);
-    dbSelect.value = match ? match.path : "__custom__";
   }
 
   function updateHealthBadge(ok, issues = null) {
@@ -187,12 +183,12 @@ export async function initDbTab(root) {
   async function loadAnalytics(path) {
     const target = String(path || "").trim();
     if (!target) {
-      toast("Укажите путь к БД", "error");
+      analyticsData = null;
+      analyticsPanel.innerHTML = `<div class="card">${emptyState("База знаний не выбрана", "Соберите БД во вкладке «Операции с БД».")}</div>`;
       return;
     }
     currentDbPath = target;
-    dbPathInput.value = target;
-    syncSelectToPath();
+    if ([...dbSelect.options].some((option) => option.value === target)) dbSelect.value = target;
     try {
       localStorage.setItem("ipdb.currentDb", target);
     } catch { /* ignore */ }
@@ -204,8 +200,6 @@ export async function initDbTab(root) {
       updateHealthBadge(Boolean(data.check && data.check.ok), data.check?.issues || []);
       document.title = `${data.db.display_path || data.db.path} · IP Dashboard`;
       renderAnalytics();
-      const opAddDb = root.querySelector("#op-add-db");
-      if (opAddDb && !opAddDb.dataset.touched) opAddDb.value = target;
     } catch (err) {
       analyticsData = null;
       analyticsPanel.innerHTML = `
@@ -751,56 +745,68 @@ export async function initDbTab(root) {
   }
 
   // -------------------------------------------------------------- operations
-  function renderOperationHints() {
-    const journals = dbData.journals || [];
-    const databases = dbData.databases || [];
-    const journalChips = journals.map((journal) => `
-      <button type="button" class="chip-btn journal-hint" data-journal-path="${esc(journal.path)}" title="${esc(journal.path)}">
-        ${esc(shortText(journal.display_path || journal.name, 38))} <span class="chip-count">${formatBytes(journal.size)}</span>
-      </button>`).join("");
-    for (const target of ["op-build-journal-hints", "op-add-journal-hints"]) {
-      const el = root.querySelector(`#${target}`);
-      if (el) {
-        el.innerHTML = journals.length ? journalChips : `<span class="muted small">Журналы (*.jsonl) не найдены в module_database_maker/data</span>`;
-      }
-    }
-
-    const addHints = root.querySelector("#op-add-db-hints");
-    if (addHints) {
-      addHints.innerHTML = databases.length
-        ? databases.map((db) => `<button type="button" class="chip-btn db-hint" data-db-set="op-add-db" data-path="${esc(db.path)}" title="${esc(db.path)}">${esc(db.name)}</button>`).join("")
-        : `<span class="muted small">БД не найдены</span>`;
-    }
-    const mergeHints = root.querySelector("#op-merge-hints");
-    if (mergeHints) {
-      mergeHints.innerHTML = databases.length
-        ? databases.map((db) => `
-          <span class="db-hint-group" title="${esc(db.path)}">
-            <span class="db-hint-name">${esc(db.name)}</span>
-            <button type="button" class="chip-btn tiny" data-db-set="op-merge-a" data-path="${esc(db.path)}">A</button>
-            <button type="button" class="chip-btn tiny" data-db-set="op-merge-b" data-path="${esc(db.path)}">B</button>
-          </span>`).join("")
-        : `<span class="muted small">БД не найдены</span>`;
-    }
+  function journalOptionLabel(journal) {
+    const parts = [`${formatNumber(journal.records || 0)} записей`];
+    if (journal.docs) parts.push(`${formatNumber(journal.docs)} док.`);
+    if (journal.state && !journal.state.finished) parts.push("не завершён");
+    return `${journal.id} — ${parts.join(", ")}`;
   }
 
-  function updateOperationDatalists() {
-    const dbList = root.querySelector("#kb-db-list");
-    if (dbList) {
-      dbList.innerHTML = (dbData.databases || []).map((db) => `<option value="${esc(db.path)}">${esc(db.name)}</option>`).join("");
+  function dbOptionLabel(db) {
+    const summary = db.summary;
+    if (!summary) return `${db.name} — ${db.error || "не читается"}`;
+    return `${db.name} — ${formatNumber(summary.records)} зап. · ${formatNumber(summary.nodes)} узл.`;
+  }
+
+  function populateOperationSelects() {
+    if (!operationsPanel || !operationsPanel.querySelector("#op-build-journal")) return;
+    const journals = dbData.journals || [];
+    const journalOptions = journals.length
+      ? journals.map((journal) => `<option value="${esc(journal.id)}">${esc(journalOptionLabel(journal))}</option>`).join("")
+      : `<option value="">Журналов пока нет</option>`;
+    for (const selector of ["#op-build-journal", "#op-add-journal"]) {
+      const select = operationsPanel.querySelector(selector);
+      if (!select) continue;
+      const previous = select.value;
+      select.innerHTML = journalOptions;
+      if (previous && journals.some((journal) => journal.id === previous)) select.value = previous;
+      select.disabled = !journals.length;
     }
-    const journalList = root.querySelector("#kb-journal-list");
-    if (journalList) {
-      journalList.innerHTML = (dbData.journals || []).map((journal) => `<option value="${esc(journal.path)}">${esc(journal.display_path || journal.name)}</option>`).join("");
+
+    const databases = dbData.databases || [];
+    const dbOptions = databases.length
+      ? databases.map((db) => `<option value="${esc(db.path)}">${esc(dbOptionLabel(db))}</option>`).join("")
+      : `<option value="">Баз пока нет</option>`;
+    for (const selector of ["#op-add-db", "#op-merge-a", "#op-merge-b"]) {
+      const select = operationsPanel.querySelector(selector);
+      if (!select) continue;
+      const previous = select.value;
+      select.innerHTML = dbOptions;
+      select.disabled = !databases.length;
+      if (previous && databases.some((db) => db.path === previous)) {
+        select.value = previous;
+      } else if (selector === "#op-add-db" || selector === "#op-merge-a") {
+        if (currentDbPath && databases.some((db) => db.path === currentDbPath)) select.value = currentDbPath;
+        else if (databases.length) select.value = databases[0].path;
+      } else if (selector === "#op-merge-b") {
+        const alt = databases.find((db) => db.path !== operationsPanel.querySelector("#op-merge-a")?.value) || databases[0];
+        if (alt) select.value = alt.path;
+      }
     }
+    const buildNote = operationsPanel.querySelector("#op-build-db-note");
+    if (buildNote) definePathNote(buildNote, dbData.default_db_display || dbData.default_db || "workspace/databases/knowledge.db");
+    const mergeNote = operationsPanel.querySelector("#op-merge-out-note");
+    if (mergeNote) definePathNote(mergeNote, dbData.default_combined_display || dbData.default_combined || "workspace/databases/combined.db");
+    updateOperationButtons();
+  }
+
+  function definePathNote(element, text) {
+    element.textContent = text;
+    element.title = text;
   }
 
   function buildOperationsPanel() {
-    const dataDir = dbData.data_dir || "";
-    const defaultDb = dbData.default_db || joinPath(dataDir, "knowledge.db");
-    const defaultOut = joinPath(dataDir, "combined.db");
-    const journals = dbData.journals || [];
-    const firstJournal = journals.length ? journals[0].path : "";
+    const dataDirDisplay = dbData.data_dir_display || "workspace/databases";
     operationsPanel.innerHTML = `
       <section class="card">
         <header class="card-head">
@@ -815,63 +821,57 @@ export async function initDbTab(root) {
       <div class="ops-grid">
         <section class="card op-card">
           <header class="card-head">
-            <div><h2>build · новая БД</h2><p class="card-sub">kb.py build: импорт журналов и построение дерева</p></div>
+            <div><h2>build · новая БД</h2><p class="card-sub">Выберите журнал — из него будет построена БД</p></div>
             <span class="badge badge-muted">build</span>
           </header>
           <div class="op-field">
-            <label class="field-label" for="op-build-journals">Журналы (.jsonl, по одному в строке)</label>
-            <textarea id="op-build-journals" class="input textarea" rows="3" spellcheck="false" list="kb-journal-list" placeholder="${esc(firstJournal || "путь к journal.jsonl")}"></textarea>
-            <div id="op-build-journal-hints" class="chip-row op-hints"></div>
+            <label class="field-label" for="op-build-journal">Какой журнал использовать</label>
+            <select id="op-build-journal" class="input"></select>
+            <div class="field-help">Журналы создаются во вкладке «Очистка и журнал».</div>
           </div>
           <div class="op-field">
-            <label class="field-label" for="op-build-db">Файл новой БД</label>
-            <input type="text" id="op-build-db" class="input" list="kb-db-list" value="${esc(defaultDb)}" spellcheck="false">
-            <div class="field-help">Если файл уже существует — включите перезапись или укажите другой путь.</div>
+            <span class="field-label">Куда сохранить</span>
+            <div class="path-note" id="op-build-db-note">${esc(dbData.default_db_display || "workspace/databases/knowledge.db")}</div>
           </div>
           <label class="check-row"><input type="checkbox" id="op-build-overwrite"> Перезаписать существующую БД (--overwrite)</label>
           <button type="button" class="btn primary" id="op-build-run">Собрать БД</button>
         </section>
         <section class="card op-card">
           <header class="card-head">
-            <div><h2>add · добавить журнал</h2><p class="card-sub">kb.py add: семантическое добавление записей в существующую БД</p></div>
+            <div><h2>add · добавить журнал</h2><p class="card-sub">Добавить записи выбранного журнала в существующую БД</p></div>
             <span class="badge badge-muted">add</span>
           </header>
           <div class="op-field">
             <label class="field-label" for="op-add-db">Целевая БД</label>
-            <input type="text" id="op-add-db" class="input" list="kb-db-list" value="${esc(currentDbPath || defaultDb)}" spellcheck="false">
-            <div id="op-add-db-hints" class="chip-row op-hints"></div>
+            <select id="op-add-db" class="input"></select>
           </div>
           <div class="op-field">
-            <label class="field-label" for="op-add-journals">Журналы (.jsonl, по одному в строке)</label>
-            <textarea id="op-add-journals" class="input textarea" rows="3" spellcheck="false" placeholder="${esc(firstJournal)}"></textarea>
-            <div id="op-add-journal-hints" class="chip-row op-hints"></div>
+            <label class="field-label" for="op-add-journal">Какой журнал использовать</label>
+            <select id="op-add-journal" class="input"></select>
           </div>
-          <button type="button" class="btn primary" id="op-add-run">Добавить журнал(ы)</button>
+          <button type="button" class="btn primary" id="op-add-run">Добавить журнал в БД</button>
         </section>
         <section class="card op-card">
           <header class="card-head">
-            <div><h2>merge · слить две БД</h2><p class="card-sub">kb.py merge: результат в новую БД, входы не изменяются</p></div>
+            <div><h2>merge · слить две БД</h2><p class="card-sub">Результат сохраняется в новую БД, входы не изменяются</p></div>
             <span class="badge badge-muted">merge</span>
           </header>
           <div class="op-field">
             <label class="field-label" for="op-merge-a">БД A</label>
-            <input type="text" id="op-merge-a" class="input" list="kb-db-list" value="${esc(currentDbPath || defaultDb)}" spellcheck="false">
+            <select id="op-merge-a" class="input"></select>
           </div>
           <div class="op-field">
             <label class="field-label" for="op-merge-b">БД B</label>
-            <input type="text" id="op-merge-b" class="input" list="kb-db-list" value="" spellcheck="false" placeholder="вторая БД">
+            <select id="op-merge-b" class="input"></select>
           </div>
-          <div id="op-merge-hints" class="chip-row op-hints"></div>
           <div class="op-field">
-            <label class="field-label" for="op-merge-out">Выходная БД</label>
-            <input type="text" id="op-merge-out" class="input" value="${esc(defaultOut)}" spellcheck="false">
+            <span class="field-label">Результат</span>
+            <div class="path-note" id="op-merge-out-note">${esc(dbData.default_combined_display || "workspace/databases/combined.db")}</div>
           </div>
           <label class="check-row"><input type="checkbox" id="op-merge-overwrite"> Перезаписать выходную БД (--overwrite)</label>
           <button type="button" class="btn primary" id="op-merge-run">Слить БД</button>
         </section>
       </div>
-      <datalist id="kb-db-list"></datalist>
-      <datalist id="kb-journal-list"></datalist>
       <section class="card">
         <header class="card-head"><div><h2>Выполнение</h2><p class="card-sub">Прогресс и лог выбранной операции</p></div></header>
         <div id="db-job"></div>
@@ -886,37 +886,7 @@ export async function initDbTab(root) {
       kbCtrl
     );
 
-    renderOperationHints();
-    updateOperationDatalists();
-
-    operationsPanel.addEventListener("click", (event) => {
-      const journalBtn = event.target.closest(".journal-hint");
-      if (journalBtn) {
-        const card = journalBtn.closest(".op-card");
-        const textarea = card.querySelector("textarea");
-        if (!textarea) return;
-        const path = journalBtn.dataset.journalPath;
-        const lines = parseLines(textarea.value);
-        if (lines.includes(path)) {
-          toast("Журнал уже добавлен", "info", 1800);
-          return;
-        }
-        lines.push(path);
-        textarea.value = lines.join("\n");
-        return;
-      }
-      const dbSet = event.target.closest("[data-db-set]");
-      if (dbSet) {
-        const input = operationsPanel.querySelector(`#${dbSet.dataset.dbSet}`);
-        if (input) {
-          input.value = dbSet.dataset.path;
-          input.dataset.touched = "1";
-        }
-      }
-    });
-
-    const addDb = operationsPanel.querySelector("#op-add-db");
-    addDb.addEventListener("input", () => { addDb.dataset.touched = "1"; });
+    populateOperationSelects();
 
     const buildBtn = operationsPanel.querySelector("#op-build-run");
     const addBtn = operationsPanel.querySelector("#op-add-run");
@@ -953,30 +923,60 @@ export async function initDbTab(root) {
 
   async function runOperation(operation) {
     if (busyOps || activeDbJob || !kbCtrl) return;
+    const common = kbCtrl.snapshot();
+    let params;
+    if (operation === "build") {
+      const journalId = operationsPanel.querySelector("#op-build-journal")?.value || "";
+      if (!journalId) {
+        toast("Сначала создайте журнал во вкладке «Очистка и журнал»", "error", 5000);
+        return;
+      }
+      params = {
+        ...common,
+        db: dbData.default_db,
+        journals: [journalId],
+        overwrite: operationsPanel.querySelector("#op-build-overwrite").checked,
+      };
+    } else if (operation === "add") {
+      const db = operationsPanel.querySelector("#op-add-db")?.value || "";
+      const journalId = operationsPanel.querySelector("#op-add-journal")?.value || "";
+      if (!db) {
+        toast("Сначала соберите БД (build)", "error", 5000);
+        return;
+      }
+      if (!journalId) {
+        toast("Сначала создайте журнал во вкладке «Очистка и журнал»", "error", 5000);
+        return;
+      }
+      params = { ...common, db, journals: [journalId], overwrite: false };
+    } else {
+      const a = operationsPanel.querySelector("#op-merge-a")?.value || "";
+      const b = operationsPanel.querySelector("#op-merge-b")?.value || "";
+      if (!a || !b) {
+        toast("Нужны две существующие БД", "error", 5000);
+        return;
+      }
+      params = {
+        ...common,
+        a,
+        b,
+        out: dbData.default_combined,
+        overwrite: operationsPanel.querySelector("#op-merge-overwrite").checked,
+      };
+    }
     busyOps = true;
     updateOperationButtons();
     try {
-      const common = kbCtrl.snapshot();
-      let params;
-      if (operation === "build") {
-        const db = root.querySelector("#op-build-db").value.trim();
-        const journals = parseLines(root.querySelector("#op-build-journals").value);
-        const overwrite = root.querySelector("#op-build-overwrite").checked;
-        params = { ...common, db, journals, overwrite };
-      } else if (operation === "add") {
-        const db = root.querySelector("#op-add-db").value.trim();
-        const journals = parseLines(root.querySelector("#op-add-journals").value);
-        params = { ...common, db, journals, overwrite: false };
-      } else {
-        const a = root.querySelector("#op-merge-a").value.trim();
-        const b = root.querySelector("#op-merge-b").value.trim();
-        const out = root.querySelector("#op-merge-out").value.trim();
-        const overwrite = root.querySelector("#op-merge-overwrite").checked;
-        params = { ...common, a, b, out, overwrite };
-      }
       const data = await api("POST", "/api/kb/run", { operation, params });
       jobConsole.track(data.job);
-      toast(operation === "build" ? "Сборка БД запущена" : operation === "add" ? "Добавление журнала запущено" : "Слияние БД запущено", "success");
+      toast(
+        operation === "build"
+          ? "Сборка БД запущена"
+          : operation === "add"
+            ? "Добавление журнала запущено"
+            : "Слияние БД запущено",
+        "success"
+      );
       operationsPanel.querySelector("#db-job").closest("section").scrollIntoView({ behavior: "smooth", block: "nearest" });
     } catch (err) {
       toast(err.message, "error", 7000);
@@ -1096,6 +1096,9 @@ export async function initDbTab(root) {
     root.querySelectorAll(".db-panel").forEach((panel) => {
       panel.classList.toggle("hidden", panel.id !== `db-panel-${name}`);
     });
+    if (name === "operations") {
+      refreshDatabases().catch((err) => console.warn("operations refresh failed", err));
+    }
     if (name === "search") {
       const input = root.querySelector("#db-search-input");
       if (input && !input.value) input.focus();
@@ -1109,24 +1112,9 @@ export async function initDbTab(root) {
   });
 
   dbSelect.addEventListener("change", () => {
-    if (dbSelect.value === "__custom__") {
-      dbPathInput.focus();
-      dbPathInput.select();
-    } else {
-      dbPathInput.value = dbSelect.value;
-      loadAnalytics(dbSelect.value);
-    }
+    if (dbSelect.value) loadAnalytics(dbSelect.value);
   });
 
-  dbPathInput.addEventListener("input", syncSelectToPath);
-  dbPathInput.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      loadAnalytics(dbPathInput.value);
-    }
-  });
-
-  $("#db-load").addEventListener("click", () => loadAnalytics(dbPathInput.value));
   $("#db-check").addEventListener("click", () => {
     if (!currentDbPath) {
       toast("Сначала выберите БД", "error");
@@ -1223,11 +1211,20 @@ export async function initDbTab(root) {
 
     let stored = "";
     try { stored = localStorage.getItem("ipdb.currentDb") || ""; } catch { stored = ""; }
-    const candidate = stored || dbData.default_db || (dbData.databases[0]?.path ?? "");
-    dbPathInput.value = candidate;
-    syncSelectToPath();
-    if (candidate) await loadAnalytics(candidate);
-    else analyticsPanel.innerHTML = `<div class="card">${emptyState("База знаний не выбрана", "Укажите путь к .db файлу или соберите новую БД во вкладке «Операции с БД».")}</div>`;
+    const databases = dbData.databases || [];
+    let candidate = "";
+    if (stored && databases.some((item) => item.path === stored)) candidate = stored;
+    else if (dbData.default_db && databases.some((item) => item.path === dbData.default_db)) candidate = dbData.default_db;
+    else if (databases.length) candidate = databases[0].path;
+    if (candidate) {
+      dbSelect.value = candidate;
+      await loadAnalytics(candidate);
+    } else {
+      analyticsPanel.innerHTML = `<div class="card">${emptyState("Баз пока нет", "Создайте журнал во вкладке «Очистка и журнал», затем соберите БД во вкладке «Операции с БД».")}
+        <div class="empty-actions"><button type="button" class="btn primary" data-open-ops="1">Перейти к операциям с БД</button></div></div>`;
+      setMetaLine(null);
+      updateHealthBadge(true, []);
+    }
   } catch (err) {
     analyticsPanel.innerHTML = `<div class="card"><div class="alert alert-error">Не удалось загрузить модуль БД: ${esc(err.message)}</div></div>`;
     toast(`Ошибка загрузки раздела БД: ${err.message}`, "error", 7000);

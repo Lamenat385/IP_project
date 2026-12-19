@@ -152,11 +152,17 @@ module_database_maker\.venv\Scripts\python.exe -m pytest -q   # from module_web/
 
 - `app.py` + `source/web/server.py`: ThreadingHTTPServer serving `static/` and
   JSON API. Subprocesses use each target module's `.venv` Python when present.
+- Unified workspace (`source/web/workspace.py`): `workspace/pdfs` (searcher
+  downloads), `workspace/cleaned/cleaned.md` (docconvert), `workspace/journals/
+  <journal_id>/` (one folder per journal, never overwritten),
+  `workspace/databases/*.db`, `workspace/cache/docling`,
+  `workspace/logs/searcher`. Override root via `IP_WORKSPACE_DIR` (tests).
 - Tabs: (1) `module_searcher` themes/settings/presets/run/log/inventory;
-  (2) `docconvert` settings + journal `run.py` settings, actions cleanup /
-  journal / chained both (cleanup output becomes journal `--input`);
-  (3) `kb.py` operations (`build`/`add`/`merge`/`check`) + read-only analytics
-  (SVG/HTML charts, treemap, interactive tree, node/record viewers, FTS5 search).
+  (2) fixed-path `docconvert` settings + new-journal settings, actions cleanup /
+  journal / chained both, journals list + details; (3) DB selector, `kb.py`
+  operations (`build`/`add`/`merge`/`check`) with journal selects populated from
+  workspace journals, read-only analytics (SVG/HTML charts, treemap, interactive
+  tree, node/record viewers, FTS5 search).
 - `source/web/jobs.py`: background job manager, chained steps, log tail, cancel,
   persisted metadata/logs under `module_web/data/jobs/` (gitignored); only one
   job may be active at a time (`JobConflictError` → HTTP 409), and the UI

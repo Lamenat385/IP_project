@@ -30,7 +30,7 @@ def test_cleanup_normalize_and_validation(tmp_path):
     )
     assert values["inputs"] == [str(pdf.resolve())]
     assert values["format"] == "txt"
-    assert values["output"].endswith("converted.txt")
+    assert values["output"].endswith("cleaned.txt")
     assert values["pages"] == "1-5"
     assert Path(values["cache_dir"]).is_absolute()
     assert values["clean"] is True
@@ -380,28 +380,74 @@ def test_journal_overview_and_warnings(tmp_path):
     assert overview["state"]["finished"] is False
     assert overview["blocks"]["documents"] == 2
     assert overview["blocks"]["blocks"] == 2
-    assert any("resume" in warning for warning in overview["warnings"])
-
-    # finished state warning + missing files
-    state = json.loads((data_dir / "state.json").read_text(encoding="utf-8"))
-    state["finished"] = True
-    (data_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
-    finished = pipeline.journal_overview(data_dir=str(data_dir))
-    assert any("отклонён" in warning for warning in finished["warnings"])
+    assert "warnings" not in overview
 
     empty = pipeline.journal_overview(data_dir=str(tmp_path / "empty_data"))
     assert empty["journal"]["exists"] is False
     assert empty["journal"]["records"] == 0
     assert empty["state"] is None and empty["blocks"] is None
-    assert empty["warnings"] == []
 
 
-def test_sources_inventory():
-    data = pipeline.sources()
-    assert set(data) >= {"pdf_dirs", "md_dirs", "md_files", "defaults"}
-    for item in data["pdf_dirs"]:
-        assert {"path", "display_path", "exists", "count", "total_size", "files"} <= set(item)
-    defaults = data["defaults"]
-    assert Path(defaults["cleanup_output"]).is_absolute()
-    assert Path(defaults["searcher_downloads"]).is_absolute()
-    assert Path(defaults["dm_data"]).is_absolute()
+def test_workspace_overview_and_journals(tmp_path):
+    from source.web import workspace
+
+    root = tmp_path / "ws"
+    (workspace.pdfs_dir(root)).mkdir(parents=True)
+    (workspace.pdfs_dir(root) / "a.pdf").write_bytes(b"%PDF-1.4 " + b"x" * 100)
+    (workspace.pdfs_dir(root) / "b.pdf").write_bytes(b"%PDF-1.4")
+    workspace.ensure(root)
+    cleaned = workspace.cleaned_file(root)
+    cleaned.write_text("hello", encoding="utf-8")
+
+    # create two journals; the second must not overwrite the first
+    first_id = workspace.new_journal_id(root)
+    def make_journal(journal_id, text):
+        jdir = workspace.journal_dir(journal_id, root)
+        jdir.mkdir(parents=True)
+        (jdir / "journal.jsonl").write_text(
+            json.dumps(
+                {
+                    "id": "E000001",
+                    "label": "факт",
+                    "summary": text,
+                    "text": text,
+                    "position": {"doc": "a.pdf"},
+                },
+                ensure_ascii=False,
+            ) + "\n",
+            encoding="utf-8",
+        )
+        (jdir / "state.json").write_text(json.dumps({"finished": True, "processed": 1}), encoding="utf-8")
+        (jdir / "blocks.json").write_text(json.dumps({"documents": [{"name": "a.pdf"}], "blocks": [{"id": "B1"}]}), encoding="utf-8")
+
+    make_journal(first_id, "one")
+    second_id = workspace.new_journal_id(root)
+    assert first_id != second_id
+    make_journal(second_id, "two")
+
+    overview = workspace.workspace_overview(root)
+    assert overview["pdfs"]["count"] == 2
+    assert overview["pdfs"]["total_size"] == 117
+    assert overview["cleaned"]["exists"] is True
+    assert overview["cleaned"]["chars"] == 5
+    assert len(overview["journals"]) == 2
+    assert {item["id"] for item in overview["journals"]} == {first_id, second_id}
+    latest = overview["latest_journal"]
+    assert latest["records"] == 1
+    assert latest["state"]["finished"] is True
+    assert latest["blocks"]["blocks"] == 1
+
+    scan = workspace.journal_overview_by_id(first_id, root)
+    assert scan["journal"]["records"] == 1
+    assert scan["journal"]["recent"][0]["summary"] == "one"
+    assert scan["state"]["finished"] is True
+    try:
+        workspace.journal_dir("../escape", root)
+        raise AssertionError("path traversal accepted")
+    except ValueError:
+        pass
+    try:
+        workspace.journal_overview_by_id("missing", root)
+        raise AssertionError("missing journal accepted")
+    except FileNotFoundError:
+        pass

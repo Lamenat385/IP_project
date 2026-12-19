@@ -13,10 +13,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import analytics, kbops, pipeline, searcher
+from . import analytics, kbops, pipeline, searcher, workspace
 from .jobs import JobConflictError, JobManager
 from .paths import (
-    DEFAULT_KNOWLEDGE_DB,
     DEFAULT_LLM_URL,
     MODULE_DB_MAKER,
     MODULE_PDF2MD,
@@ -25,6 +24,7 @@ from .paths import (
     STATIC_DIR,
     WEB_DATA_DIR,
     WEB_DIR,
+    display_path,
     module_python,
     resolve_path,
 )
@@ -69,6 +69,7 @@ class WebApp:
         self.presets = PresetStore(self.data_dir / "presets.json")
         self.jobs = JobManager(self.data_dir)
         self.llm_url = llm_url or DEFAULT_LLM_URL
+        workspace.ensure()
 
     # ------------------------------------------------------------- dispatch
     def dispatch(
@@ -172,67 +173,125 @@ class WebApp:
         if method == "GET" and path == "/api/journal/schema":
             return 200, pipeline.journal_schema()
         if method == "GET" and path == "/api/journal/overview":
-            return 200, pipeline.journal_overview(
-                data_dir=q("data_dir"),
-                journal=q("journal"),
-                state=q("state"),
-                blocks=q("blocks"),
-            )
-        if method == "GET" and path == "/api/journal/sources":
-            return 200, pipeline.sources()
+            if q("data_dir") or q("state") or q("blocks"):
+                return 200, pipeline.journal_overview(
+                    data_dir=q("data_dir"),
+                    journal=q("journal"),
+                    state=q("state"),
+                    blocks=q("blocks"),
+                )
+            journal_id = q("journal")
+            if journal_id:
+                try:
+                    return 200, workspace.journal_overview_by_id(journal_id)
+                except ValueError as exc:
+                    raise HttpError(400, str(exc)) from exc
+                except FileNotFoundError as exc:
+                    raise HttpError(404, str(exc)) from exc
+            return 200, pipeline.journal_overview()
+        if method == "GET" and path == "/api/workspace":
+            return 200, workspace.workspace_overview()
         if method == "POST" and path == "/api/pipeline/run":
             if not isinstance(body, dict):
                 raise HttpError(400, "ожидался JSON-объект")
             mode = str(body.get("mode") or "").strip().lower()
             if mode not in ("cleanup", "journal", "both"):
                 raise HttpError(400, "режим должен быть cleanup, journal или both")
+            cleanup_raw = body.get("cleanup") or {}
+            journal_raw = body.get("journal") or {}
+            if not isinstance(cleanup_raw, dict) or not isinstance(journal_raw, dict):
+                raise HttpError(400, "настройки должны быть объектами")
+            workspace.ensure()
+
+            def make_cleanup_step() -> dict[str, Any]:
+                if not workspace.list_pdfs():
+                    raise HttpError(
+                        400,
+                        "В workspace/pdfs нет PDF — сначала выполните поиск PDF во вкладке «Поиск PDF».",
+                    )
+                merged = {
+                    **cleanup_raw,
+                    "inputs": [str(workspace.pdfs_dir())],
+                    "output": str(workspace.cleaned_file()),
+                    "format": "md",
+                    "recursive": False,
+                    "split": False,
+                    "title": "",
+                    "cache_dir": str(workspace.docling_cache_dir()),
+                }
+                return pipeline.build_cleanup_command(merged, check_paths=True)
+
+            def make_journal_step(journal_id: str, *, cleaned_ready: bool) -> dict[str, Any]:
+                cleaned = workspace.cleaned_file()
+                if cleaned_ready and not cleaned.exists():
+                    raise HttpError(
+                        400,
+                        "Очищенный текст ещё не создан — сначала выполните очистку PDF.",
+                    )
+                journal_dir = workspace.journal_dir(journal_id)
+                merged = {
+                    **journal_raw,
+                    "inputs": [str(cleaned)],
+                    "data_dir": str(journal_dir),
+                    "recursive": False,
+                    "blocks_file": "",
+                    "journal_file": "",
+                    "state_file": "",
+                    "log_dir": "",
+                    "resume": False,
+                    "force": False,
+                    "rebuild_blocks": False,
+                    "retry_failed": False,
+                    "dry_run": bool(journal_raw.get("dry_run", False)),
+                    "log_level": str(journal_raw.get("log_level", "INFO")),
+                }
+                return pipeline.build_journal_command(merged, check_paths=cleaned_ready)
+
+            cleaned_path = str(workspace.cleaned_file())
             if mode == "cleanup":
-                step = pipeline.build_cleanup_command(body.get("cleanup") or {}, check_paths=True)
+                step = make_cleanup_step()
                 job = self.jobs.start(
                     label="PDF → очищенный текст",
                     tab="journal",
                     kind="cleanup",
                     steps=[step],
-                    meta={
-                        "mode": mode,
-                        "output": step["settings"]["output"],
-                    },
+                    meta={"mode": mode, "output": cleaned_path},
                 )
                 return 202, {"job": job}
             if mode == "journal":
-                step = pipeline.build_journal_command(body.get("journal") or {}, check_paths=True)
+                journal_id = workspace.new_journal_id()
+                step = make_journal_step(journal_id, cleaned_ready=True)
                 job = self.jobs.start(
-                    label="Текст → журнал",
+                    label=f"Новый журнал: {journal_id}",
                     tab="journal",
                     kind="journal",
                     steps=[step],
                     meta={
                         "mode": mode,
-                        "data_dir": step["settings"]["data_dir"],
+                        "journal_id": journal_id,
+                        "journal_dir": str(workspace.journal_dir(journal_id)),
+                        "data_dir": str(workspace.journal_dir(journal_id)),
+                        "output": cleaned_path,
                     },
                 )
                 return 202, {"job": job}
 
-            # both: cleanup first, then feed its output into the journal step
-            cleanup_step = pipeline.build_cleanup_command(
-                body.get("cleanup") or {}, check_paths=True
-            )
-            output = cleanup_step["settings"]["output"]
-            journal_step = pipeline.build_journal_command(
-                body.get("journal") or {},
-                override_inputs=[output],
-                check_paths=False,
-            )
+            # both: cleanup first, then a new journal from its output
+            cleanup_step = make_cleanup_step()
+            journal_id = workspace.new_journal_id()
+            journal_step = make_journal_step(journal_id, cleaned_ready=False)
             job = self.jobs.start(
-                label="Очистка PDF → журнал",
+                label=f"Очистка PDF → новый журнал {journal_id}",
                 tab="journal",
                 kind="both",
                 steps=[cleanup_step, journal_step],
                 meta={
                     "mode": mode,
-                    "output": output,
-                    "journal_input": output,
-                    "data_dir": journal_step["settings"]["data_dir"],
+                    "output": cleaned_path,
+                    "journal_input": cleaned_path,
+                    "journal_id": journal_id,
+                    "journal_dir": str(workspace.journal_dir(journal_id)),
+                    "data_dir": str(workspace.journal_dir(journal_id)),
                 },
             )
             return 202, {"job": job}
@@ -241,11 +300,19 @@ class WebApp:
         if method == "GET" and path == "/api/kb/schema":
             return 200, kbops.schema()
         if method == "GET" and path == "/api/kb/databases":
+            default_db = workspace.default_database_path()
+            default_combined = workspace.default_combined_path()
             return 200, {
                 "databases": kbops.list_databases(),
                 "journals": kbops.list_journals(),
-                "default_db": str(DEFAULT_KNOWLEDGE_DB),
-                "data_dir": str(MODULE_DB_MAKER / "data"),
+                "default_db": str(default_db),
+                "default_db_display": display_path(default_db),
+                "default_combined": str(default_combined),
+                "default_combined_display": display_path(default_combined),
+                "data_dir": str(workspace.databases_dir()),
+                "data_dir_display": display_path(workspace.databases_dir()),
+                "workspace": str(workspace.get_root()),
+                "workspace_display": display_path(workspace.get_root()),
             }
         if method == "GET" and path in (
             "/api/kb/analytics",
@@ -317,7 +384,33 @@ class WebApp:
             operation = str(body.get("operation") or "").strip().lower()
             if operation not in ("build", "add", "merge"):
                 raise HttpError(400, "операция должна быть build, add или merge")
-            step = kbops.build_command(operation, body.get("params") or {})
+            raw_params = body.get("params") or {}
+            if not isinstance(raw_params, dict):
+                raise HttpError(400, "параметры операции должны быть объектом")
+            params = dict(raw_params)
+            workspace.ensure()
+            if operation == "build":
+                params.setdefault("db", str(workspace.default_database_path()))
+            elif operation == "merge":
+                params.setdefault("out", str(workspace.default_combined_path()))
+            refs = params.get("journals")
+            if isinstance(refs, list):
+                resolved: list[str] = []
+                for ref in refs:
+                    text = str(ref or "").strip()
+                    if not text:
+                        continue
+                    if Path(text).exists():
+                        resolved.append(text)
+                        continue
+                    try:
+                        candidate = workspace.journal_dir(text) / "journal.jsonl"
+                    except ValueError:
+                        resolved.append(text)
+                        continue
+                    resolved.append(str(candidate) if candidate.exists() else text)
+                params["journals"] = resolved
+            step = kbops.build_command(operation, params)
             job = self.jobs.start(
                 label=step["name"],
                 tab="db",
@@ -391,7 +484,7 @@ class WebApp:
     @staticmethod
     def _resolve_db(value: Any) -> Path:
         if value is None or not str(value).strip():
-            return DEFAULT_KNOWLEDGE_DB
+            return workspace.default_database_path()
         try:
             return resolve_path(value, base_dir=MODULE_DB_MAKER)
         except ValueError as exc:

@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 import pytest
 
+from source.web import workspace
 from source.web.jobs import JobConflictError
 from source.web.server import WebApp, create_server
 
@@ -37,7 +38,10 @@ def _json(port: int, method: str, path: str, body=None, **kwargs):
 
 
 @pytest.fixture
-def server(tmp_path, make_kb):
+def server(tmp_path, make_kb, monkeypatch):
+    ws_root = tmp_path / "workspace"
+    monkeypatch.setenv("IP_WORKSPACE_DIR", str(ws_root))
+    workspace.ensure(ws_root)
     db = make_kb(
         tmp_path / "data" / "knowledge.db",
         nodes=[
@@ -350,11 +354,12 @@ def test_invalid_requests_and_validation(server):
         "/api/pipeline/run",
         {"mode": "cleanup", "cleanup": {"inputs": [str(tmp / "missing.pdf")]}},
     )
-    assert status == 400 and "не найден" in payload["error"]
+    assert status == 400 and "PDF" in payload["error"]
     status, payload, _ = _json(
         port, "POST", "/api/pipeline/run", {"mode": "journal", "journal": {"inputs": []}}
     )
     assert status == 400
+    assert "Очищенный текст" in payload["error"]
     status, payload, _ = _json(
         port,
         "POST",
@@ -385,7 +390,8 @@ def test_job_conflict_returns_409(server, monkeypatch):
     port = server["port"]
     app: WebApp = server["app"]
     tmp: Path = server["tmp"]
-    pdf = tmp / "doc.pdf"
+    pdf = workspace.pdfs_dir() / "doc.pdf"
+    pdf.parent.mkdir(parents=True, exist_ok=True)
     pdf.write_bytes(b"%PDF-1.4")
 
     def conflict(**kwargs):
@@ -398,7 +404,7 @@ def test_job_conflict_returns_409(server, monkeypatch):
         "/api/pipeline/run",
         {
             "mode": "cleanup",
-            "cleanup": {"inputs": [str(pdf)], "output": str(tmp / "out.md")},
+            "cleanup": {"ocr": "auto"},
         },
     )
     assert status == 409
@@ -406,23 +412,132 @@ def test_job_conflict_returns_409(server, monkeypatch):
     assert "Очистка PDF" in payload["error"]
 
 
+def test_pipeline_run_uses_unified_workspace_paths(server, monkeypatch):
+    port = server["port"]
+    app: WebApp = server["app"]
+    pdf_dir = workspace.pdfs_dir()
+    pdf_dir.mkdir(parents=True, exist_ok=True)
+    (pdf_dir / "doc.pdf").write_bytes(b"%PDF-1.4")
+    captured = []
+
+    def fake_start(**kwargs):
+        captured.append(kwargs)
+        return {
+            "id": "fake-job",
+            "label": kwargs["label"],
+            "tab": kwargs["tab"],
+            "kind": kwargs["kind"],
+            "status": "queued",
+            "created_at": "2026-01-01T00:00:00Z",
+            "started_at": None,
+            "finished_at": None,
+            "duration_s": None,
+            "returncode": None,
+            "current_step": 0,
+            "steps": [],
+            "meta": kwargs.get("meta") or {},
+            "error": None,
+            "log_file": "",
+        }
+
+    monkeypatch.setattr(app.jobs, "start", fake_start)
+
+    # cleanup only: fixed inputs/output/cache
+    status, payload, _ = _json(port, "POST", "/api/pipeline/run", {"mode": "cleanup", "cleanup": {"ocr": "never"}})
+    assert status == 202
+    assert captured[-1]["kind"] == "cleanup"
+    argv = captured[-1]["steps"][0]["argv"]
+    assert str(workspace.pdfs_dir()) in argv
+    assert argv[argv.index("-o") + 1] == str(workspace.cleaned_file())
+    assert argv[argv.index("--cache-dir") + 1] == str(workspace.docling_cache_dir())
+
+    # both: cleanup output becomes the new journal's input
+    status, payload, _ = _json(
+        port,
+        "POST",
+        "/api/pipeline/run",
+        {"mode": "both", "cleanup": {"ocr": "auto"}, "journal": {"model": "m1"}},
+    )
+    assert status == 202
+    job = captured[-1]
+    assert job["kind"] == "both" and len(job["steps"]) == 2
+    journal_id = job["meta"]["journal_id"]
+    jdir = workspace.journal_dir(journal_id)
+    journal_argv = job["steps"][1]["argv"]
+    assert str(workspace.cleaned_file()) in journal_argv
+    assert journal_argv[journal_argv.index("--data-dir") + 1] == str(jdir)
+    assert job["steps"][0]["argv"][job["steps"][0]["argv"].index("-o") + 1] == str(workspace.cleaned_file())
+    # journal step is configured with the journal settings (model)
+    assert journal_argv[journal_argv.index("--model") + 1] == "m1"
+
+
+def test_kb_run_build_uses_selected_journal_and_default_db(server, monkeypatch):
+    port = server["port"]
+    app: WebApp = server["app"]
+    # create two journals in the workspace
+    jdir = workspace.journals_dir() / "journal_test_1"
+    jdir.mkdir(parents=True, exist_ok=True)
+    (jdir / "journal.jsonl").write_text(
+        json.dumps({"id": "E1", "label": "факт", "summary": "s", "text": "t", "position": {"doc": "d.pdf"}}, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    status, dbdata, _ = _json(port, "GET", "/api/kb/databases")
+    assert status == 200
+    assert any(item["id"] == "journal_test_1" for item in dbdata["journals"])
+    assert dbdata["default_db"] == str(workspace.default_database_path())
+    assert dbdata["default_combined"] == str(workspace.default_combined_path())
+
+    captured = []
+
+    def fake_start(**kwargs):
+        captured.append(kwargs)
+        return {
+            "id": "fake-kb",
+            "label": kwargs["label"],
+            "tab": kwargs["tab"],
+            "kind": kwargs["kind"],
+            "status": "queued",
+            "created_at": "2026-01-01T00:00:00Z",
+            "started_at": None,
+            "finished_at": None,
+            "duration_s": None,
+            "returncode": None,
+            "current_step": 0,
+            "steps": [],
+            "meta": kwargs.get("meta") or {},
+            "error": None,
+            "log_file": "",
+        }
+
+    monkeypatch.setattr(app.jobs, "start", fake_start)
+    status, payload, _ = _json(
+        port,
+        "POST",
+        "/api/kb/run",
+        {"operation": "build", "params": {"journals": ["journal_test_1"], "llm_url": "http://127.0.0.1:8080"}},
+    )
+    assert status == 202
+    step = captured[-1]["steps"][0]
+    argv = step["argv"]
+    assert argv[argv.index("--journal") + 1] == str(jdir / "journal.jsonl")
+    assert argv[argv.index("--db") + 1] == str(workspace.default_database_path())
+
+
 def test_journal_dry_run_job_end_to_end(server):
     port = server["port"]
     app: WebApp = server["app"]
-    tmp: Path = server["tmp"]
-    source = tmp / "book.md"
-    source.write_text(
+    ws_root = Path(app.jobs.data_dir).parent  # not used; workspace env points to tmp
+    # create a cleaned text file in the unified workspace
+    cleaned = workspace.cleaned_file()
+    cleaned.parent.mkdir(parents=True, exist_ok=True)
+    cleaned.write_text(
         "# Линейная алгебра\n\n" + "Матрица — это таблица чисел. Умножение матриц задаётся формулой. " * 40,
         encoding="utf-8",
     )
-    data_dir = tmp / "dm_data"
     payload = {
         "mode": "journal",
         "journal": {
-            "inputs": [str(source)],
-            "data_dir": str(data_dir),
             "dry_run": True,
-            "rebuild_blocks": True,
             "target_tokens": 120,
             "min_block_tokens": 60,
             "max_block_tokens": 240,
@@ -435,20 +550,39 @@ def test_journal_dry_run_job_end_to_end(server):
     assert status == 202
     job = response["job"]
     assert job["tab"] == "journal" and job["kind"] == "journal"
+    journal_id = job["meta"]["journal_id"]
+    assert journal_id.startswith("journal_")
     assert job["meta"]["mode"] == "journal"
     done = app.jobs.wait(job["id"], timeout=30)
     assert done["status"] == "succeeded", app.jobs.get(job["id"])["log_tail"]
-    assert (data_dir / "blocks.json").exists()
-    assert not (data_dir / "journal.jsonl").exists()  # dry-run writes no journal
+    jdir = workspace.journal_dir(journal_id)
+    assert (jdir / "blocks.json").exists()
+    assert not (jdir / "journal.jsonl").exists()  # dry-run writes no journal
 
-    status, overview, _ = _json(port, "GET", "/api/journal/overview?data_dir=" + quote(str(data_dir)))
+    status, overview, _ = _json(port, "GET", "/api/journal/overview?journal=" + journal_id)
     assert status == 200
     assert overview["blocks"]["blocks"] >= 1
     assert overview["blocks"]["documents"] == 1
     assert overview["journal"]["exists"] is False
     assert overview["state"] is None
 
+    status, ws, _ = _json(port, "GET", "/api/workspace")
+    assert status == 200
+    assert ws["cleaned"]["exists"] is True
+    assert any(item["id"] == journal_id for item in ws["journals"])
+    assert ws["journals"][0]["id"] == journal_id
+
     status, job_payload, _ = _json(port, "GET", f"/api/jobs/{job['id']}?tail=100")
     assert status == 200
     assert job_payload["job"]["status"] == "succeeded"
     assert "dry run" in job_payload["job"]["log_tail"].lower()
+
+    # a second journal run creates a different folder without overwriting the first
+    status, response2, _ = _json(port, "POST", "/api/pipeline/run", payload)
+    assert status == 202
+    journal_id2 = response2["job"]["meta"]["journal_id"]
+    assert journal_id2 != journal_id
+    done2 = app.jobs.wait(response2["job"]["id"], timeout=30)
+    assert done2["status"] == "succeeded"
+    assert (workspace.journal_dir(journal_id) / "blocks.json").exists()
+    assert (workspace.journal_dir(journal_id2) / "blocks.json").exists()

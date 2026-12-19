@@ -44,7 +44,7 @@ export async function initSearcherTab(root) {
           <header class="card-head">
             <div>
               <h2>Темы поиска</h2>
-              <p class="card-sub" id="searcher-themes-path"></p>
+              <p class="card-sub" id="searcher-themes-path">Темы сохраняются автоматически; PDF складываются в общую папку workspace/pdfs</p>
             </div>
             <span class="badge" id="searcher-themes-count">0</span>
           </header>
@@ -80,14 +80,14 @@ export async function initSearcherTab(root) {
           <header class="card-head"><h2>Запуск поиска</h2></header>
           <div id="searcher-model-status" class="model-status"><span class="muted">Проверка модели…</span></div>
           <button type="button" class="btn primary big w-full" id="searcher-run">▶ Запустить поиск</button>
-          <p class="hint" id="searcher-run-hint">Темы сохранятся автоматически. Лог и остановка — в блоке ниже.</p>
+          <p class="hint" id="searcher-run-hint">PDF сохраняются в workspace/pdfs. Темы сохранятся автоматически; лог и остановка — ниже.</p>
         </section>
         <section class="card">
           <header class="card-head"><h2>Выполнение</h2></header>
           <div id="searcher-job"></div>
         </section>
         <section class="card">
-          <header class="card-head"><h2>Скачанные PDF</h2><span class="badge" id="searcher-pdf-count">0</span></header>
+          <header class="card-head"><h2>PDF в workspace</h2><span class="badge" id="searcher-pdf-count">0</span></header>
           <div id="searcher-downloads"></div>
         </section>
         <details class="card collapsible-card" id="searcher-runs-card">
@@ -172,7 +172,7 @@ export async function initSearcherTab(root) {
   }
 
   function renderThemesMeta() {
-    themesPathEl.textContent = themesPath || "—";
+    themesPathEl.textContent = "Темы сохраняются автоматически; PDF складываются в общую папку workspace/pdfs";
     themesPathEl.title = themesPath || "";
     renderThemeChips();
   }
@@ -193,20 +193,6 @@ export async function initSearcherTab(root) {
     }
   }
 
-  async function loadThemesFromFile(pathValue) {
-    try {
-      const data = await api("GET", `/api/searcher/themes?file=${encodeURIComponent(pathValue || "")}`);
-      themesPath = data.path;
-      themes = data.themes || [];
-      renderThemesMeta();
-      syncTextarea();
-      markThemesDirty(false);
-      themeStatus.textContent = data.exists ? "файл загружен" : "файл будет создан при сохранении";
-    } catch (err) {
-      console.warn("themes load failed", err);
-    }
-  }
-
   function renderStats() {
     const lastRun = overview && overview.runs && overview.runs.length ? overview.runs[0] : null;
     const downloads = overview ? overview.downloads : { count: 0, total_size: 0, by_theme: [] };
@@ -221,7 +207,7 @@ export async function initSearcherTab(root) {
         sub: "module_searcher/themes.txt",
       },
       {
-        label: "PDF в загрузках",
+        label: "PDF в workspace",
         value: formatNumber(downloads.count),
         sub: formatBytes(downloads.total_size),
       },
@@ -317,7 +303,6 @@ export async function initSearcherTab(root) {
     if (!themesDirty && overview.themes && overview.themes.path === themesPath) {
       themesCountEl.textContent = `${themes.length}`;
     }
-    themesPathEl.textContent = themesPath || overview.themes?.display_path || "—";
     themesPathEl.title = themesPath || "";
   }
 
@@ -482,17 +467,9 @@ export async function initSearcherTab(root) {
     });
     mountPresetBar(presetHost, "searcher", schema, controller);
 
-    // Path fields: reload themes / overview on change (not every keystroke).
     formHost.addEventListener("change", (event) => {
       const key = event.target?.dataset?.key;
-      if (!key) return;
-      if (key === "themes_file") {
-        loadThemesFromFile(event.target.value);
-      } else if (key === "download_dir" || key === "log_dir") {
-        refreshOverview();
-      } else if (key === "llm_url") {
-        probeModel();
-      }
+      if (key === "llm_url") probeModel();
     });
 
     renderOverview();
@@ -527,7 +504,6 @@ export async function initSearcherTab(root) {
           const saved = await saveThemes(true);
           if (!saved) return;
         }
-        controller.setValue("themes_file", themesPath, { silent: true });
         const data = await api("POST", "/api/searcher/run", { settings: controller.snapshot() });
         jobConsole.track(data.job);
         toast("Задание поиска запущено", "success");

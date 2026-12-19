@@ -12,10 +12,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import workspace
 from .paths import (
     DEFAULT_LLM_URL,
-    DEFAULT_SEARCHER_DOWNLOADS,
-    DEFAULT_SEARCHER_LOGS,
     DEFAULT_SEARCHER_THEMES,
     MODULE_SEARCHER,
     display_path,
@@ -35,10 +34,8 @@ from .validation import (
     to_text,
 )
 
+#: Visible settings (files/directories are fixed by the unified workspace).
 DEFAULTS: dict[str, Any] = {
-    "themes_file": str(DEFAULT_SEARCHER_THEMES),
-    "download_dir": str(DEFAULT_SEARCHER_DOWNLOADS),
-    "log_dir": str(DEFAULT_SEARCHER_LOGS),
     "model": "",
     "llm_url": DEFAULT_LLM_URL,
     "region": "ru-ru",
@@ -84,31 +81,6 @@ def schema() -> dict[str, Any]:
         ),
         "defaults": defaults,
         "groups": [
-            {
-                "id": "paths",
-                "title": "Файлы и каталоги",
-                "advanced": True,
-                "fields": [
-                    {
-                        "key": "themes_file",
-                        "label": "Файл тем",
-                        "type": "path",
-                        "help": "Список тем (по одной в строке, # — комментарий). Управляется в блоке «Темы поиска».",
-                    },
-                    {
-                        "key": "download_dir",
-                        "label": "Папка загрузок",
-                        "type": "path",
-                        "help": "Куда сохраняются скачанные PDF.",
-                    },
-                    {
-                        "key": "log_dir",
-                        "label": "Папка логов",
-                        "type": "path",
-                        "help": "run_*.log и events_*.jsonl каждого запуска.",
-                    },
-                ],
-            },
             {
                 "id": "model",
                 "title": "Модель и релевантность",
@@ -371,7 +343,15 @@ def normalize_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         raw = {}
     if not isinstance(raw, dict):
         raise SettingsError("настройки должны быть объектом")
-    merged = dict(DEFAULTS)
+    base_defaults = dict(DEFAULTS)
+    base_defaults.update(
+        {
+            "themes_file": str(DEFAULT_SEARCHER_THEMES),
+            "download_dir": str(workspace.pdfs_dir()),
+            "log_dir": str(workspace.searcher_logs_dir()),
+        }
+    )
+    merged = base_defaults
     merged.update(raw)
 
     settings: dict[str, Any] = {
@@ -628,12 +608,12 @@ def overview(
     downloads = (
         resolve_path(download_dir, base_dir=MODULE_SEARCHER)
         if download_dir
-        else DEFAULT_SEARCHER_DOWNLOADS
+        else workspace.pdfs_dir()
     )
     logs = (
         resolve_path(log_dir, base_dir=MODULE_SEARCHER)
         if log_dir
-        else DEFAULT_SEARCHER_LOGS
+        else workspace.searcher_logs_dir()
     )
     themes = read_themes(themes_target)
 
@@ -729,7 +709,7 @@ def run_details(log_dir_value: Any, run_id: str, *, tail: int = 200) -> dict[str
     logs = (
         resolve_path(log_dir_value, base_dir=MODULE_SEARCHER)
         if log_dir_value
-        else DEFAULT_SEARCHER_LOGS
+        else workspace.searcher_logs_dir()
     )
     event_path = logs / f"events_{run_id}.jsonl"
     log_path = logs / f"run_{run_id}.log"

@@ -5,15 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from . import analytics
+from . import analytics, workspace
 from .paths import (
-    DEFAULT_DM_DATA,
-    DEFAULT_KNOWLEDGE_DB,
     DEFAULT_LLM_URL,
     MODULE_DB_MAKER,
     display_path,
     file_info,
-    iso_mtime,
     module_python,
     resolve_path,
 )
@@ -181,11 +178,10 @@ def build_command(
         if not journals_raw:
             raise SettingsError("укажите хотя бы один журнал (.jsonl) для сборки БД")
         journals = [_existing(item, "журнал") for item in journals_raw]
-        db = _target_db(params.get("db") or DEFAULT_KNOWLEDGE_DB)
+        db = _target_db(params.get("db") or workspace.default_database_path())
         if db.exists() and not settings["overwrite"]:
             raise SettingsError(
-                f"БД уже существует: {db} — включите перезапись (--overwrite) "
-                "или укажите новый путь"
+                f"БД уже существует: {db} — включите перезапись (--overwrite)"
             )
         argv = [interpreter, "kb.py", "build", "--journal", *journals, "--db", str(db)]
         if settings["overwrite"]:
@@ -212,8 +208,7 @@ def build_command(
             raise SettingsError("выходная БД (--out) не должна совпадать с --a или --b")
         if out.exists() and not settings["overwrite"]:
             raise SettingsError(
-                f"выходная БД уже существует: {out} — включите перезапись "
-                "(--overwrite) или укажите новый путь"
+                f"выходная БД уже существует: {out} — включите перезапись (--overwrite)"
             )
         argv = [interpreter, "kb.py", "merge", "--a", a, "--b", b, "--out", str(out)]
         if settings["overwrite"]:
@@ -237,7 +232,7 @@ def build_command(
 # Inventory
 # --------------------------------------------------------------------------- #
 def list_databases() -> list[dict[str, Any]]:
-    data_dir = DEFAULT_DM_DATA
+    data_dir = workspace.databases_dir()
     candidates: list[Path] = []
     if data_dir.exists() and data_dir.is_dir():
         try:
@@ -272,30 +267,9 @@ def list_databases() -> list[dict[str, Any]]:
 
 
 def list_journals() -> list[dict[str, Any]]:
-    data_dir = DEFAULT_DM_DATA
     result: list[dict[str, Any]] = []
-    if data_dir.exists() and data_dir.is_dir():
-        try:
-            paths = sorted(
-                data_dir.rglob("*.jsonl"),
-                key=lambda path: path.stat().st_mtime if path.exists() else 0,
-                reverse=True,
-            )
-        except OSError:
-            paths = []
-        for path in paths:
-            if path.parent.name == "logs":
-                continue
-            if not path.is_file():
-                continue
-            info = file_info(path)
-            result.append(
-                {
-                    "path": str(path),
-                    "name": path.name,
-                    "display_path": display_path(path),
-                    "size": info["size"],
-                    "mtime": info["mtime"],
-                }
-            )
+    for item in workspace.list_journals():
+        entry = dict(item)
+        entry.setdefault("path", item.get("journal_path", ""))
+        result.append(entry)
     return result
