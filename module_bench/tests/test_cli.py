@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from source.bench.cli import main
+from source.bench.runner import write_jsonl
+from source.bench.schema import filter_tasks, load_tasks
+
+
+def _subset_dataset(path: Path, ids: list[str]) -> list:
+    tasks = filter_tasks(load_tasks(Path(__file__).resolve().parents[1] / "data" / "tasks.jsonl"), ids=ids)
+    write_jsonl(path, [task.to_dict() for task in tasks])
+    return tasks
+
+
+def test_cli_validate_and_stats(dataset_path: Path, capsys) -> None:
+    assert main(["validate", "--tasks", str(dataset_path)]) == 0
+    out = capsys.readouterr().out
+    assert "ok: 75" in out
+    assert '"total": 75' in out
+
+    assert main(["stats", "--tasks", str(dataset_path), "--json"]) == 0
+    out = capsys.readouterr().out
+    parsed = json.loads(out)
+    assert parsed["total"] == 75
+    assert parsed["types"]["calculation"] == 37
+
+    assert main(["validate", "--tasks", str(dataset_path.parent / "missing.jsonl")]) == 2
+
+
+def test_cli_pipeline_dry_run(tmp_path: Path, sample_cleaned: Path, sample_db: Path, capsys) -> None:
+    tasks_path = tmp_path / "tasks.jsonl"
+    _subset_dataset(tasks_path, ["B001", "B062", "B071"])
+    out_dir = tmp_path / "run"
+
+    code = main(
+        [
+            "pipeline",
+            "--dry-run",
+            "--tasks",
+            str(tasks_path),
+            "--limit",
+            "2",
+            "--cleaned",
+            str(sample_cleaned),
+            "--db",
+            str(sample_db),
+            "--out-dir",
+            str(out_dir),
+        ]
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "DRY-RUN" in out
+    for name in ("clean", "rag", "db"):
+        assert (out_dir / f"answers_{name}.jsonl").exists()
+        assert (out_dir / f"judgments_{name}.jsonl").exists()
+        answers = (out_dir / f"answers_{name}.jsonl").read_text(encoding="utf-8").strip().splitlines()
+        assert len(answers) == 2
+    report = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
+    assert report["dataset"]["total"] == 2
+    assert set(report["configs"]) == {"clean", "rag", "db"}
+    assert report["configs"]["rag"]["summary"]["total"] == 2
+    assert report["configs"]["rag"]["summary"]["dry_run"] is True
+    meta = json.loads((out_dir / "run_meta.json").read_text(encoding="utf-8"))
+    assert meta["dry_run"] is True
+    assert meta["tasks_total"] == 2
+    md = (out_dir / "report.md").read_text(encoding="utf-8")
+    assert "dry-run" in md.lower()
+
+
+def test_cli_run_judge_report_steps(tmp_path: Path, sample_cleaned: Path, sample_db: Path, capsys) -> None:
+    tasks_path = tmp_path / "tasks.jsonl"
+    _subset_dataset(tasks_path, ["B001", "B062"])
+    run_dir = tmp_path / "run"
+
+    assert (
+        main(
+            [
+                "run",
+                "--dry-run",
+                "--tasks",
+                str(tasks_path),
+                "--configs",
+                "clean",
+                "rag",
+                "--cleaned",
+                str(sample_cleaned),
+                "--db",
+                str(sample_db),
+                "--out-dir",
+                str(run_dir),
+                "--limit",
+                "1",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert (run_dir / "answers_clean.jsonl").exists()
+    assert (run_dir / "answers_rag.jsonl").exists()
+    assert not (run_dir / "answers_db.jsonl").exists()
+
+    assert main(["judge", "--dry-run", "--tasks", str(tasks_path), "--run-dir", str(run_dir)]) == 0
+    capsys.readouterr()
+    assert (run_dir / "judgments_clean.jsonl").exists()
+    assert (run_dir / "judgments_rag.jsonl").exists()
+
+    assert main(["report", "--tasks", str(tasks_path), "--run-dir", str(run_dir)]) == 0
+    capsys.readouterr()
+    report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+    assert set(report["configs"]) == {"clean", "rag"}
+    assert report["configs"]["clean"]["summary"]["correct_rate"] == 1.0
+    assert "Отчёт бенчмарка" in (run_dir / "report.md").read_text(encoding="utf-8")

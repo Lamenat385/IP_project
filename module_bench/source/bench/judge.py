@@ -1,0 +1,264 @@
+"""LLM-судья (старшая модель) для оценки решений агента.
+
+Судья получает условие задания, краткую сводку эталонного решения с ответом,
+ключевые пункты и развёрнутое решение агента. Он возвращает строгий JSON:
+
+* ``correctness`` (0–5) — правильность решения и совпадение ответа;
+* ``answer_matches`` — совпадает ли итоговый ответ с эталонным;
+* ``hallucinations`` — список выдуманных/неверных фактов, формул, определений,
+  источников (пустой список = галлюцинаций нет);
+* ``logic_errors`` — список логических/математических ошибок и необоснованных
+  шагов (пустой список = решение логично и безошибочно);
+* ``verdict`` — ``correct`` / ``partial`` / ``incorrect``;
+* ``reasoning`` — краткое обоснование оценки.
+
+Метрики отчёта строятся из этих полей: правильность, доля решений без
+галлюцинаций и доля логически безупречных решений.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from .runner import write_jsonl
+from .schema import Task
+
+JUDGE_SYSTEM_PROMPT = (
+    "Ты — старший эксперт-математик и строгий судья бенчмарка. Твоя задача — "
+    "оценить развёрнутое решение агента по эталону. Оценивай только математическую "
+    "и логическую корректность, полноту и отсутствие галлюцинаций; не требуй "
+    "дословного совпадения формулировок. Эквивалентные формы ответа (например, "
+    "1/√2 и √2/2, 0,5 и 1/2) считаются совпадающими. Если в решении есть "
+    "выдуманные факты, неверные формулы, ссылки на несуществующие источники или "
+    "утверждения, противоречащие эталону и математике, перечисли их в "
+    "hallucinations. Если есть логические пропуски, ошибки в вычислениях, "
+    "неверные выводы или противоречия, перечисли их в logic_errors. Пустой список "
+    "означает отсутствие соответствующих проблем. Верни только JSON по схеме."
+)
+
+JUDGE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "correctness": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5,
+            "description": "Правильность и полнота решения: 5 — полностью верно, 0 — полностью неверно.",
+        },
+        "answer_matches": {
+            "type": "boolean",
+            "description": "Совпадает ли итоговый ответ с эталонным (с учётом эквивалентных форм).",
+        },
+        "hallucinations": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Выдуманные/неверные факты, формулы, определения или источники; пусто — галлюцинаций нет.",
+        },
+        "logic_errors": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Логические и математические ошибки, необоснованные шаги; пусто — решение логично и безошибочно.",
+        },
+        "verdict": {
+            "type": "string",
+            "enum": ["correct", "partial", "incorrect"],
+            "description": "Итоговый вердикт: correct — верно и без галлюцинаций/логических ошибок; partial — частично; incorrect — неверно.",
+        },
+        "reasoning": {
+            "type": "string",
+            "description": "Краткое обоснование оценки на русском языке.",
+        },
+    },
+    "required": [
+        "correctness",
+        "answer_matches",
+        "hallucinations",
+        "logic_errors",
+        "verdict",
+        "reasoning",
+    ],
+    "additionalProperties": False,
+}
+
+
+def build_judge_prompt(task: Task, answer: str) -> tuple[str, str]:
+    """Собрать системный и пользовательский промпты для судьи."""
+
+    key_points = "\n".join(f"- {point}" for point in task.key_points)
+    user = (
+        f"Задание {task.id}\n"
+        f"Тип: {task.type}; тема: {task.topic_ru}; сложность: {task.difficulty}; "
+        f"происхождение: {task.origin}\n"
+        f"Документы корпуса: {', '.join(task.documents)}; разделы: {'; '.join(task.sections)}\n\n"
+        f"УСЛОВИЕ ЗАДАНИЯ:\n{task.prompt}\n\n"
+        f"КРАТКАЯ СВОДКА ЭТАЛОННОГО РЕШЕНИЯ:\n{task.reference}\n\n"
+        f"ЭТАЛОННЫЙ ОТВЕТ:\n{task.answer}\n\n"
+        f"КЛЮЧЕВЫЕ ПУНКТЫ ДЛЯ ПРОВЕРКИ:\n{key_points}\n\n"
+        f"РЕШЕНИЕ АГЕНТА (оценивается):\n{answer if answer.strip() else '<пустой ответ>'}\n\n"
+        "Оцени решение агента строго по критериям и верни JSON по схеме."
+    )
+    return JUDGE_SYSTEM_PROMPT, user
+
+
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError("ожидается список строк")
+    result: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError("элемент списка должен быть строкой")
+        if item.strip():
+            result.append(item.strip())
+    return result
+
+
+def normalize_judgment(response: Any) -> dict[str, Any]:
+    """Проверить и нормализовать ответ судьи."""
+
+    if not isinstance(response, Mapping):
+        raise ValueError("ответ судьи должен быть JSON-объектом")
+    if "correctness" not in response:
+        raise ValueError("в ответе судьи отсутствует correctness")
+    raw_correctness = response.get("correctness")
+    if isinstance(raw_correctness, bool) or not isinstance(raw_correctness, (int, float)):
+        raise ValueError("correctness должен быть целым числом 0..5")
+    correctness = int(raw_correctness)
+    if correctness != raw_correctness or not 0 <= correctness <= 5:
+        raise ValueError("correctness должен быть целым числом 0..5")
+
+    raw_matches = response.get("answer_matches")
+    if not isinstance(raw_matches, bool):
+        raise ValueError("answer_matches должен быть boolean")
+
+    verdict = response.get("verdict")
+    if verdict not in ("correct", "partial", "incorrect"):
+        raise ValueError("verdict должен быть correct/partial/incorrect")
+
+    reasoning = response.get("reasoning")
+    if not isinstance(reasoning, str):
+        raise ValueError("reasoning должен быть строкой")
+
+    hallucinations = _string_list(response.get("hallucinations"))
+    logic_errors = _string_list(response.get("logic_errors"))
+    return {
+        "correctness": correctness,
+        "answer_matches": raw_matches,
+        "hallucinations": hallucinations,
+        "logic_errors": logic_errors,
+        "hallucination_free": len(hallucinations) == 0,
+        "logically_sound": len(logic_errors) == 0,
+        "verdict": verdict,
+        "reasoning": reasoning.strip(),
+    }
+
+
+def _call_judge(judge_model: Any, system: str, user: str) -> Any:
+    if hasattr(judge_model, "chat_json"):
+        return judge_model.chat_json(
+            system=system,
+            user=user,
+            schema=JUDGE_SCHEMA,
+            name="bench_judgment",
+        )
+    if callable(judge_model):
+        return judge_model(system=system, user=user, schema=JUDGE_SCHEMA, name="bench_judgment")
+    raise TypeError("judge_model должен иметь метод chat_json или быть callable")
+
+
+def judge_one(task: Task, answer: str, judge_model: Any) -> dict[str, Any]:
+    """Оценить один ответ; ошибки судьи фиксируются в поле ``judge_error``."""
+
+    system, user = build_judge_prompt(task, answer)
+    base: dict[str, Any] = {
+        "task_id": task.id,
+        "dry_run": bool(getattr(judge_model, "dry_run", False)),
+        "judge_model": str(getattr(judge_model, "model_name", type(judge_model).__name__)),
+    }
+    try:
+        response = _call_judge(judge_model, system, user)
+        normalized = normalize_judgment(response)
+        base.update(normalized)
+        base["judge_error"] = None
+        return base
+    except Exception as exc:  # noqa: BLE001 - фиксируем сбой судьи в JSONL
+        base.update(
+            {
+                "correctness": None,
+                "answer_matches": None,
+                "hallucinations": [],
+                "logic_errors": [],
+                "hallucination_free": False,
+                "logically_sound": False,
+                "verdict": "judge_error",
+                "reasoning": "",
+                "judge_error": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        return base
+
+
+def judge_answers(
+    tasks: Sequence[Task],
+    answers_by_config: Mapping[str, Sequence[Mapping[str, Any]]],
+    judge_model: Any,
+    *,
+    output_dir: str | Path | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Оценить ответы всех конфигураций и сохранить ``judgments_<config>.jsonl``."""
+
+    tasks_by_id = {task.id: task for task in tasks}
+    results: dict[str, list[dict[str, Any]]] = {}
+    for config_name, answers in answers_by_config.items():
+        judgments: list[dict[str, Any]] = []
+        for answer_record in answers:
+            task_id = str(answer_record.get("task_id", ""))
+            task = tasks_by_id.get(task_id)
+            if task is None:
+                judgments.append(
+                    {
+                        "task_id": task_id,
+                        "config": config_name,
+                        "dry_run": bool(getattr(judge_model, "dry_run", False)),
+                        "judge_model": str(getattr(judge_model, "model_name", type(judge_model).__name__)),
+                        "correctness": None,
+                        "answer_matches": None,
+                        "hallucinations": [],
+                        "logic_errors": [],
+                        "hallucination_free": False,
+                        "logically_sound": False,
+                        "verdict": "judge_error",
+                        "reasoning": "",
+                        "judge_error": f"задание {task_id!r} отсутствует в датасете",
+                    }
+                )
+                continue
+            judgment = judge_one(task, str(answer_record.get("answer", "")), judge_model)
+            judgment["config"] = config_name
+            judgments.append(judgment)
+        results[config_name] = judgments
+        if output_dir is not None:
+            write_jsonl(Path(output_dir) / f"judgments_{config_name}.jsonl", judgments)
+    return results
+
+
+class DryRunJudge:
+    """Заглушка судьи для dry-run: не обращается к серверу и не оценивает качество."""
+
+    dry_run = True
+    model_name = "dry-run-judge-stub"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def chat_json(self, *, system: str, user: str, schema: dict[str, Any], name: str = "result") -> Any:
+        self.calls += 1
+        return {
+            "correctness": 5,
+            "answer_matches": True,
+            "hallucinations": [],
+            "logic_errors": [],
+            "verdict": "correct",
+            "reasoning": "DRY-RUN: заглушка судьи; реальная оценка старшей модели не выполнялась.",
+        }

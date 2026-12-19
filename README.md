@@ -81,7 +81,15 @@ IP_project/
 │   ├── source/web/             # paths, validation, searcher, pipeline, kbops, analytics, jobs, presets, server
 │   ├── static/                 # index.html, styles.css, js/ (api, charts, forms, jobs, tab-*, app)
 │   └── tests/                  # офлайн-тесты (pytest)
-└── module_bench/               # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
+├── module_bench/               # РЕАЛИЗОВАН: бенчмарк 75 заданий (clean vs RAG vs БД)
+│   ├── bench.py                # CLI: validate/stats/run/judge/report/pipeline
+│   ├── README.md               # датасет, конфигурации, LLM-судья, CLI, dry-run
+│   ├── requirements.txt        # рантайм — только stdlib
+│   ├── requirements-dev.txt    # pytest
+│   ├── data/tasks.jsonl        # 75 заданий (JSONL)
+│   ├── source/bench/           # schema, retrieval, db_tool, budget, client, runner, judge, report, cli
+│   └── tests/                  # 42 офлайн-теста (фейковые модели, временные БД)
+└── module_learning/            # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
 ```
 
 В git отслеживаются только исходники и конфиги: `*.pdf`, `*.gguf`, `.venv/`,
@@ -285,13 +293,43 @@ Runtime — только stdlib (плюс собственный SVG/HTML-фро
 
 ---
 
+## module_bench — бенчмарк: clean / классический RAG / семантическая БД
+
+Модуль содержит **75 заданий** по содержанию документов, использованных для
+создания БД (пособия `0002`/`0004`/`0005`), и каркас для сравнения трёх
+конфигураций агента:
+
+- `clean` — модель отвечает только по условию задания;
+- `rag` — агент с инструментом `retrieve_chunks` (BM25 по чанкам
+  `cleaned.md`; задел под гибрид с эмбеддингами);
+- `db` — агент с инструментом `search_knowledge` (рекурсивный LLM-поиск по
+  дереву `knowledge.db` из `module_tools`).
+
+RAG и DB получают единый бюджет контекста (6000 символов). Ответы оценивает
+только LLM-судья (старшая модель) по эталонной сводке: правильность,
+отсутствие галлюцинаций, логическая безупречность. Реальные прогоны требуют
+llama.cpp сервер; без него доступен полный dry-run на заглушках.
+
+```powershell
+cd module_bench
+pip install -r requirements-dev.txt
+python bench.py validate
+python bench.py stats
+python bench.py pipeline --dry-run --limit 3   # проверка конвейера без модели
+python -m pytest -q                             # 42 офлайн-теста
+```
+
+Подробности (состав датасета, поля заданий, CLI, судья, артефакты, dry-run) —
+в [`module_bench/README.md`](module_bench/README.md).
+
+---
+
 ## Модули-заготовки
 
-Следующие модули сейчас содержат только пустой пакет `source/__init__.py` и
+Следующий модуль сейчас содержит только пустой пакет `source/__init__.py` и
 пустой `requirements.txt` — реализация ещё не начата:
 
-- `module_learning/` — обучение/работа с моделью;
-- `module_bench/` — бенчмарки/сравнение моделей.
+- `module_learning/` — обучение/работа с моделью.
 
 ---
 

@@ -25,8 +25,11 @@ virtualenv, test suite, linter, formatter, or CI. Do not invent commands.
   + journal creation (`module_pdf2md` → `module_database_maker`), and knowledge
   DB operations + analytics/charts/tree/search. Runtime stdlib-only; docs in
   `module_web/README.md`.
-- `module_learning/`, `module_bench/` — stubs (only `source/__init__.py` + empty
-  `requirements.txt`).
+- `module_bench/` — implemented: 75-task benchmark for comparing clean model,
+  classic RAG (BM25 over `cleaned.md`, embeddings hook) and knowledge DB
+  (`search_knowledge`), with agentic tool loop, LLM judge and reports. Entrypoint
+  `bench.py`; dataset `data/tasks.jsonl`; docs in `module_bench/README.md`.
+- `module_learning/` — stub (only `source/__init__.py` + empty `requirements.txt`).
 
 Never commit `*.pdf`, `*.gguf`, `.venv/`, `.docling-cache/`, or generated
 `converted.md`/`converted.txt` (see `.gitignore`).
@@ -138,6 +141,31 @@ python mcp_server.py --db ..\module_database_maker\data\knowledge.db   # MCP std
   the model is resolved lazily on the first tool call. Client config example is
   in `module_tools/README.md`.
 - Tests: `python -m pytest -q` (offline; fake LLM and temp DBs).
+
+## module_bench
+
+Run from inside `module_bench/`; plain `source/` package (`tests/conftest.py`
+adds the module root to `sys.path`), runtime stdlib-only.
+
+```powershell
+pip install -r requirements-dev.txt
+python bench.py validate
+python bench.py stats
+python bench.py pipeline --dry-run --limit 3 --out-dir runs\smoke   # no model server
+python bench.py run --configs clean rag db --out-dir runs\eval_001   # needs llama-server
+python bench.py judge --run-dir runs\eval_001 --judge-model <model>
+python bench.py report --run-dir runs\eval_001
+```
+
+- `data/tasks.jsonl` (75 tasks, 37 calculation / 15 theory / 11 algorithm /
+  12 verification; 22 easy / 34 medium / 19 hard; docs 0002=30, 0004=15,
+  0005=30) is tracked via a `.gitignore` exception; generated `runs/` ignored.
+- Tools: `retrieve_chunks` (BM25 over `cleaned.md`, optional hybrid embeddings)
+  for `rag`; `search_knowledge` from `module_tools` for `db`; shared
+  6000-char tool-context budget `--max-context-chars`.
+- `--dry-run` uses `DryRunModel`/`DryRunJudge` stubs and FTS5 simulation for DB
+  (no network/model calls); real evaluation is LLM-judge only.
+- Tests: `python -m pytest -q` (42 offline tests).
 
 ## module_web
 
