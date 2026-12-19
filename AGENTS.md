@@ -158,7 +158,7 @@ python bench.py report --run-dir runs\eval_001
 ```
 
 - `data/tasks.jsonl` (75 tasks, 37 calculation / 15 theory / 11 algorithm /
-  12 verification; 22 easy / 34 medium / 19 hard; docs 0002=30, 0004=15,
+  12 verification; 17 medium / 58 hard (no easy); docs 0002=30, 0004=15,
   0005=30) is tracked via a `.gitignore` exception; generated `runs/` ignored.
 - Tools: `retrieve_chunks` (BM25 over `cleaned.md`, optional hybrid embeddings)
   for `rag`; `search_knowledge` from `module_tools` for `db`; shared

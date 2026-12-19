@@ -255,7 +255,8 @@ def test_build_report_aggregates_metrics_and_groups(tmp_path: Path) -> None:
     assert report["configs"]["clean"]["by_type"]["calculation"]["correctness_mean"] == 3.5
     assert report["configs"]["clean"]["by_type"]["theory"]["judged"] == 0
     assert report["configs"]["rag"]["by_type"]["calculation"]["correct_rate"] == 1.0
-    assert report["configs"]["rag"]["by_difficulty"]["easy"]["total"] == 2
+    assert report["configs"]["rag"]["by_difficulty"]["medium"]["total"] == 1
+    assert report["configs"]["rag"]["by_difficulty"]["hard"]["total"] == 2
     assert set(report["configs"]["rag"]["by_topic"]) == {"sets"}
 
     md = render_markdown(report)

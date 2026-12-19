@@ -29,7 +29,8 @@ def test_dataset_loads_75_valid_tasks(dataset_path: Path) -> None:
     stats = dataset_stats(tasks)
     assert stats["total"] == 75
     assert stats["types"] == {"calculation": 37, "theory": 15, "algorithm": 11, "verification": 12}
-    assert stats["difficulties"] == {"easy": 22, "medium": 34, "hard": 19}
+    assert stats["difficulties"] == {"medium": 17, "hard": 58}
+    assert "easy" not in stats["difficulties"]
     assert stats["topics"] == {
         "sets": 6,
         "functions_limits": 12,
@@ -46,7 +47,7 @@ def test_dataset_loads_75_valid_tasks(dataset_path: Path) -> None:
     # Каждая тема и тип встречаются, все три содержательных документа покрыты.
     assert set(stats["topics"]) == set(TOPICS)
     assert set(stats["types"]) == set(TASK_TYPES)
-    assert set(stats["difficulties"]) == set(DIFFICULTIES)
+    assert set(stats["difficulties"]) <= set(DIFFICULTIES)
     assert set(stats["origins"]) == set(ORIGINS)
     assert set(stats["documents"]) == set(KNOWN_DOCUMENTS)
 
