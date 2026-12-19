@@ -42,18 +42,22 @@ BASE_SYSTEM_PROMPT = (
 
 RAG_TOOL_PROMPT = (
     " У тебя есть инструмент retrieve_chunks: он ищет релевантные фрагменты "
-    "очищенного корпуса учебных пособий. Ты можешь вызвать инструмент один или "
-    "несколько раз, формулируя собственные поисковые запросы. Собери достаточно "
-    "сведений из найденных фрагментов, затем дай развёрнутый ответ. Не ссылайся "
-    "на сведения, которых нет в найденных фрагментах."
+    "очищенного корпуса учебных пособий. Прежде чем дать окончательный ответ, "
+    "обязательно вызови retrieve_chunks хотя бы один раз (можно несколько раз, "
+    "формулируя собственные поисковые запросы и уточняя их), чтобы опереться на "
+    "материал корпуса. Собери достаточно сведений из найденных фрагментов, затем "
+    "дай развёрнутый ответ. Не ссылайся на сведения, которых нет в найденных "
+    "фрагментах."
 )
 
 DB_TOOL_PROMPT = (
     " У тебя есть инструмент search_knowledge: он ищет релевантные записи "
     "(факты, законы, умения) в семантическом дереве базы знаний по словесному "
-    "описанию запроса. Ты можешь вызвать инструмент один или несколько раз, "
-    "уточняя запрос. Опирайся на найденные записи, затем дай развёрнутый ответ. "
-    "Не выдумывай записи и источники, которых нет в результатах поиска."
+    "описанию запроса. Прежде чем дать окончательный ответ, обязательно вызови "
+    "search_knowledge хотя бы один раз (можно несколько раз, уточняя запрос), "
+    "чтобы опереться на записи базы знаний. Опирайся на найденные записи, затем "
+    "дай развёрнутый ответ. Не выдумывай записи и источники, которых нет в "
+    "результатах поиска."
 )
 
 
@@ -80,6 +84,8 @@ class RunConfig:
     max_tokens: int = 1536
     temperature: float = 0.0
     seed: int | None = 42
+    require_tool_use: bool = True
+    max_tool_nudges: int = 2
 
     def __post_init__(self) -> None:
         if self.name not in CONFIG_NAMES:
@@ -92,6 +98,8 @@ class RunConfig:
             raise ValueError("max_context_chars должен быть >= 0")
         if int(self.max_tokens) < 1:
             raise ValueError("max_tokens должен быть >= 1")
+        if int(self.max_tool_nudges) < 0:
+            raise ValueError("max_tool_nudges должен быть >= 0")
 
 
 @dataclass
@@ -141,6 +149,7 @@ def run_task(
     model_calls = 0
     tool_call_count = 0
     context_used = 0
+    tool_nudges = 0
     tool_records: list[dict[str, Any]] = []
     stopped_reason = "final"
     error: str | None = None
@@ -224,6 +233,30 @@ def run_task(
 
             content = (response.content or "").strip()
             if content:
+                # Для RAG/DB требуем хотя бы один реальный вызов инструмента,
+                # иначе модель может проигнорировать контекст и сравнение
+                # выродится в clean-режим.
+                if (
+                    tools
+                    and config.require_tool_use
+                    and tool_call_count == 0
+                    and tool_nudges < config.max_tool_nudges
+                    and model_calls < config.max_steps
+                ):
+                    messages.append({"role": "assistant", "content": content})
+                    tool_names = ", ".join(tool.name for tool in tools)
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                f"Ты ещё не вызвал ни одного инструмента. Обязательно вызови "
+                                f"{tool_names} хотя бы один раз, чтобы получить сведения из "
+                                "источника, и только после этого дай окончательный ответ."
+                            ),
+                        }
+                    )
+                    tool_nudges += 1
+                    continue
                 answer = content
                 stopped_reason = "final"
                 break
@@ -246,6 +279,7 @@ def run_task(
         "tool_calls": tool_records,
         "model_calls": model_calls,
         "tool_call_count": tool_call_count,
+        "tool_nudges": tool_nudges,
         "context_chars": context_used,
         "context_limit_chars": config.max_context_chars,
         "stopped_reason": stopped_reason,

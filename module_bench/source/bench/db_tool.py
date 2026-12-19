@@ -234,23 +234,24 @@ class SearchKnowledgeTool:
     def _search_real(self, query: str, limit: int) -> dict[str, Any]:
         if self._search_fn is not None:
             search_knowledge = self._search_fn
+            config = self._search_config
         else:
             if self.llm is None:
                 raise RuntimeError(
                     "search_knowledge требует llm с методом chat_json (либо включите simulated=True для dry-run)"
                 )
-            search_knowledge_cls, search_knowledge_fn, _ = _import_module_tools()
-            search_knowledge = search_knowledge_fn
-            if self._search_config is None:
-                SearchConfig = search_knowledge_cls
-                self._search_config = SearchConfig(
+            SearchConfig, search_knowledge, _ = _import_module_tools()
+            config = self._search_config
+            if config is None:
+                config = SearchConfig(
                     limit=limit,
                     max_children=self._max_children,
                     max_nodes=self._max_nodes,
                     max_llm_calls=self._max_llm_calls,
                     record_text_chars=600,
                 )
-        result = search_knowledge(self.db_path, query, self.llm, self._search_config)
+        # В module_tools.search_knowledge параметр config — keyword-only.
+        result = search_knowledge(self.db_path, query, self.llm, config=config)
         if hasattr(result, "as_dict"):
             data = result.as_dict()
         elif isinstance(result, Mapping):

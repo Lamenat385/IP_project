@@ -79,6 +79,11 @@ def _add_run_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-steps", type=int, default=6, help="Максимум вызовов модели на задание")
     parser.add_argument("--max-tool-calls", type=int, default=4, help="Максимум вызовов инструментов на задание")
     parser.add_argument(
+        "--allow-tool-skip",
+        action="store_true",
+        help="Разрешить RAG/DB отвечать без единого вызова инструмента (по умолчанию harness требует хотя бы один вызов)",
+    )
+    parser.add_argument(
         "--max-context-chars",
         type=int,
         default=6000,
@@ -179,6 +184,7 @@ def _run_configs(args: argparse.Namespace, selected: list[Any], out_dir: Path) -
             max_tokens=args.max_tokens,
             temperature=args.temperature,
             seed=args.seed,
+            require_tool_use=not bool(getattr(args, "allow_tool_skip", False)),
         )
         for name in args.configs
     }
@@ -209,6 +215,7 @@ def _run_configs(args: argparse.Namespace, selected: list[Any], out_dir: Path) -
         "params": {
             "max_steps": args.max_steps,
             "max_tool_calls": args.max_tool_calls,
+            "require_tool_use": not bool(getattr(args, "allow_tool_skip", False)),
             "max_context_chars": args.max_context_chars,
             "max_tokens": args.max_tokens,
             "temperature": args.temperature,

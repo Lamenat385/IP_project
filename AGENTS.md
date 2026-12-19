@@ -165,7 +165,10 @@ python bench.py report --run-dir runs\eval_001
   6000-char tool-context budget `--max-context-chars`.
 - `--dry-run` uses `DryRunModel`/`DryRunJudge` stubs and FTS5 simulation for DB
   (no network/model calls); real evaluation is LLM-judge only.
-- Tests: `python -m pytest -q` (42 offline tests).
+- RAG/DB require at least one real tool call per task (harness nudges up to 2
+  times, `tool_nudges`; `--allow-tool-skip` disables); real smoke run example
+  output in ignored `module_bench/runs/real_smoke_b040_b066_v3/`.
+- Tests: `python -m pytest -q` (44 offline tests).
 
 ## module_web
 

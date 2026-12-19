@@ -144,7 +144,12 @@ def test_tool_call_limit_is_reported_to_model() -> None:
         ]
     )
     tool = RecordingTool()
-    result = run_task(task, model, [tool], RunConfig(name="rag", max_tool_calls=0, max_steps=3))
+    result = run_task(
+        task,
+        model,
+        [tool],
+        RunConfig(name="rag", max_tool_calls=0, max_steps=3, require_tool_use=False),
+    )
     assert result["tool_call_count"] == 0
     assert result["tool_calls"][0]["error"] == "превышен лимит вызовов инструментов"
     assert result["answer"] == "Итог без инструмента"
@@ -159,7 +164,12 @@ def test_unknown_tool_and_context_exhaustion_handled() -> None:
             AssistantMessage(content="Финальный ответ"),
         ]
     )
-    result = run_task(task, model, [RecordingTool()], RunConfig(name="rag", max_steps=3))
+    result = run_task(
+        task,
+        model,
+        [RecordingTool()],
+        RunConfig(name="rag", max_steps=3, require_tool_use=False),
+    )
     assert result["tool_calls"][0]["error"] == "неизвестный инструмент: unknown_tool"
     assert result["answer"] == "Финальный ответ"
 
@@ -169,10 +179,39 @@ def test_unknown_tool_and_context_exhaustion_handled() -> None:
             AssistantMessage(content="После исчерпания бюджета"),
         ]
     )
-    result2 = run_task(task, model2, [RecordingTool()], RunConfig(name="rag", max_context_chars=0, max_steps=3))
+    result2 = run_task(
+        task,
+        model2,
+        [RecordingTool()],
+        RunConfig(name="rag", max_context_chars=0, max_steps=3, require_tool_use=False),
+    )
     assert result2["context_chars"] == 0
     assert result2["tool_calls"][0]["error"] == "исчерпан бюджет контекста инструментов"
     assert result2["answer"] == "После исчерпания бюджета"
+
+
+def test_require_tool_use_nudges_model_before_final_answer() -> None:
+    task = _task()
+    model = ScriptedModel(
+        [
+            AssistantMessage(content="Ранний ответ без инструмента"),
+            AssistantMessage(tool_calls=[ToolCall(id="c1", name="retrieve_chunks", arguments={"query": "эллипс"})]),
+            AssistantMessage(content="Итог после инструмента"),
+        ]
+    )
+    tool = RecordingTool()
+    result = run_task(task, model, [tool], RunConfig(name="rag", max_steps=4, require_tool_use=True))
+    assert result["tool_nudges"] == 1
+    assert result["tool_call_count"] == 1
+    assert len(tool.calls) == 1
+    assert result["answer"] == "Итог после инструмента"
+    assert result["model_calls"] == 3
+    # Напоминание действительно отправлено модели.
+    second_call_messages = model.calls[1]["messages"]
+    assert any(
+        m.get("role") == "user" and "ещё не вызвал ни одного инструмента" in str(m.get("content", ""))
+        for m in second_call_messages
+    )
 
 
 def test_max_steps_and_model_error_are_recorded() -> None:

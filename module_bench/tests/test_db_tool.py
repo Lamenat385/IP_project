@@ -94,7 +94,7 @@ class FakeResult:
 def test_real_wrapper_uses_injected_search_fn(sample_db: Path) -> None:
     calls: list[tuple[Any, ...]] = []
 
-    def fake_search(db_path, query, llm, config):
+    def fake_search(db_path, query, llm, *, config):
         calls.append((Path(db_path), query, llm, config))
         return FakeResult(
             hits=[
@@ -132,6 +132,40 @@ def test_real_wrapper_uses_injected_search_fn(sample_db: Path) -> None:
     assert result["items"][0]["path"] == ["Корпус", "Эллипс, гипербола и парабола"]
     assert result["items"][0]["uid"] == "uid-ellipse"
     assert calls == [(sample_db, "каноническое уравнение эллипса", sentinel_llm, "fake-config")]
+
+
+def test_real_wrapper_imports_module_tools_with_keyword_config(monkeypatch, sample_db: Path) -> None:
+    import source.bench.db_tool as db_tool_module
+
+    captured: dict[str, Any] = {}
+
+    class FakeSearchConfig:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            captured["config_kwargs"] = kwargs
+
+    def fake_search(db_path, query, llm, *, config):
+        captured["call"] = (db_path, query, llm, config)
+        return FakeResult(hits=[FakeHit("u", "факт", "s", "t", "N", [])])
+
+    monkeypatch.setattr(
+        db_tool_module,
+        "_import_module_tools",
+        lambda: (FakeSearchConfig, fake_search, None),
+    )
+    sentinel_llm = object()
+    tool = SearchKnowledgeTool(sample_db, llm=sentinel_llm, simulated=False, default_limit=3)
+    result = tool.call({"query": "эллипс", "limit": 4})
+    assert result["items"][0]["uid"] == "u"
+    assert captured["config_kwargs"]["limit"] == 4
+    assert captured["config_kwargs"]["max_nodes"] == 30
+    assert captured["call"][0] == sample_db
+    assert captured["call"][1] == "эллипс"
+    assert captured["call"][2] is sentinel_llm
+    assert isinstance(captured["call"][3], FakeSearchConfig)
+    # Следующий вызов с другим limit получает свою конфигурацию.
+    tool.call({"query": "предел", "limit": 2})
+    assert captured["config_kwargs"]["limit"] == 2
 
 
 def test_real_wrapper_reports_error_without_llm(sample_db: Path) -> None:
