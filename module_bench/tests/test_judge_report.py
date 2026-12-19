@@ -74,7 +74,6 @@ def test_normalize_judgment_validation() -> None:
         dict(valid, verdict="excellent"),
         dict(valid, hallucinations="нет"),
         dict(valid, logic_errors=[1]),
-        {k: v for k, v in valid.items() if k != "reasoning"},
     ):
         try:
             normalize_judgment(broken)
@@ -82,6 +81,21 @@ def test_normalize_judgment_validation() -> None:
             pass
         else:  # pragma: no cover
             raise AssertionError(f"ожидалась ошибка валидации для {broken!r}")
+
+    # Внешние OpenAI-совместимые судьи могут вернуть summary вместо reasoning
+    # и опустить answer_matches — нормализуем без сбоя.
+    external = {
+        "verdict": "correct",
+        "correctness": 5,
+        "hallucinations": [],
+        "logic_errors": [],
+        "summary": "Всё верно.",
+    }
+    normalized_external = normalize_judgment(external)
+    assert normalized_external["answer_matches"] is True
+    assert normalized_external["reasoning"] == "Всё верно."
+    partial_external = dict(external, verdict="partial", correctness=3)
+    assert normalize_judgment(partial_external)["answer_matches"] is False
 
 
 def test_judge_one_and_judge_answers_outputs(tmp_path: Path) -> None:

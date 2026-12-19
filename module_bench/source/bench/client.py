@@ -100,15 +100,32 @@ class LLMClient:
         seed: int | None = 42,
         retries: int = 1,
         think: bool = False,
+        api_key: str = "",
+        json_mode: str | None = None,
+        send_chat_template_kwargs: bool | None = None,
     ) -> None:
         self.base_url = _normalize_base_url(base_url)
         self.model = model
+        self.model_name = model or "(auto)"
         self.timeout = float(timeout)
         self.max_tokens = int(max_tokens)
         self.temperature = float(temperature)
         self.seed = seed
         self.retries = max(0, int(retries))
         self.think = bool(think)
+        self.api_key = api_key or ""
+        if json_mode in (None, "auto"):
+            # Внешние OpenAI-совместимые API (например Polza.ai/DeepSeek) обычно
+            # поддерживают json_object, но не строгий json_schema; llama.cpp — наоборот.
+            self.json_mode = "json_object" if self.api_key else "json_schema"
+        elif json_mode in ("json_schema", "json_object", "none"):
+            self.json_mode = json_mode
+        else:
+            raise ValueError(f"недопустимый json_mode: {json_mode!r}")
+        if send_chat_template_kwargs is None:
+            self._send_chat_template_kwargs = not bool(self.api_key)
+        else:
+            self._send_chat_template_kwargs = bool(send_chat_template_kwargs)
         self.calls = 0
 
     # ------------------------------------------------------------------ HTTP
@@ -116,6 +133,8 @@ class LLMClient:
         url = f"{self.base_url}{path}"
         data = None
         headers = {"Accept": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
         if payload is not None:
             data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
@@ -139,6 +158,7 @@ class LLMClient:
 
     def ensure_model(self) -> str:
         if self.model:
+            self.model_name = self.model
             return self.model
         payload = self._request_json("/v1/models", None, "GET")
         data = payload.get("data") if isinstance(payload, Mapping) else None
@@ -146,6 +166,7 @@ class LLMClient:
             first = data[0]
             if isinstance(first, Mapping) and first.get("id"):
                 self.model = str(first["id"])
+                self.model_name = self.model
                 return self.model
         raise RuntimeError("сервер не вернул ни одной модели в /v1/models")
 
@@ -167,8 +188,9 @@ class LLMClient:
             "temperature": self.temperature if temperature is None else float(temperature),
             "max_tokens": self.max_tokens if max_tokens is None else int(max_tokens),
             "stream": False,
-            "chat_template_kwargs": {"enable_thinking": self.think},
         }
+        if self._send_chat_template_kwargs:
+            payload["chat_template_kwargs"] = {"enable_thinking": self.think}
         chosen_seed = self.seed if seed is None else seed
         if chosen_seed is not None:
             payload["seed"] = chosen_seed
@@ -180,6 +202,7 @@ class LLMClient:
         last_error: Exception | None = None
         for attempt in range(self.retries + 1):
             self.calls += 1
+            self.model_name = model
             try:
                 response = self._request_json("/v1/chat/completions", payload, "POST")
                 choices = response.get("choices") if isinstance(response, Mapping) else None
@@ -231,7 +254,7 @@ class LLMClient:
         """JSON-ответ по схеме (совместимо с ``module_tools`` ``LLM.chat_json``)."""
 
         model = self.ensure_model()
-        payload: dict[str, Any] = {
+        base_payload: dict[str, Any] = {
             "model": model,
             "messages": [
                 {"role": "system", "content": system},
@@ -240,31 +263,56 @@ class LLMClient:
             "temperature": self.temperature,
             "max_tokens": self.max_tokens if max_tokens is None else int(max_tokens),
             "stream": False,
-            "chat_template_kwargs": {"enable_thinking": self.think},
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {"name": name, "strict": True, "schema": schema},
-            },
         }
+        if self._send_chat_template_kwargs:
+            base_payload["chat_template_kwargs"] = {"enable_thinking": self.think}
         if self.seed is not None:
-            payload["seed"] = self.seed
+            base_payload["seed"] = self.seed
+
+        if self.json_mode == "json_schema":
+            modes = ["json_schema", "json_object", "none"]
+        elif self.json_mode == "json_object":
+            modes = ["json_object", "none"]
+        else:
+            modes = ["none"]
+
         last_error: Exception | None = None
-        for attempt in range(self.retries + 1):
-            self.calls += 1
-            try:
-                response = self._request_json("/v1/chat/completions", payload, "POST")
-                choices = response.get("choices") if isinstance(response, Mapping) else None
-                if not isinstance(choices, list) or not choices:
-                    raise RuntimeError("ответ сервера не содержит choices")
-                message = choices[0].get("message") or {}
-                content = message.get("content") or ""
-                return extract_json(content)
-            except Exception as exc:  # noqa: BLE001
-                last_error = exc
-                if attempt < self.retries:
-                    time.sleep(0.5)
-                    continue
-                raise
+        for mode in modes:
+            payload = dict(base_payload)
+            if mode == "json_schema":
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": name, "strict": True, "schema": schema},
+                }
+            elif mode == "json_object":
+                payload["response_format"] = {"type": "json_object"}
+            for attempt in range(self.retries + 1):
+                self.calls += 1
+                self.model_name = model
+                try:
+                    response = self._request_json("/v1/chat/completions", payload, "POST")
+                    choices = response.get("choices") if isinstance(response, Mapping) else None
+                    if not isinstance(choices, list) or not choices:
+                        raise RuntimeError("ответ сервера не содержит choices")
+                    message = choices[0].get("message") or {}
+                    content = message.get("content") or ""
+                    return extract_json(content)
+                except RuntimeError as exc:
+                    last_error = exc
+                    text = str(exc)
+                    # Провайдер не поддержал response_format — пробуем следующий режим.
+                    if mode != "none" and ("HTTP 400" in text or "HTTP 422" in text):
+                        break
+                    if attempt < self.retries:
+                        time.sleep(0.5)
+                        continue
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_error = exc
+                    if attempt < self.retries:
+                        time.sleep(0.5)
+                        continue
+                    break
         assert last_error is not None
         raise last_error
 

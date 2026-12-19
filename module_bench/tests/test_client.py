@@ -97,6 +97,76 @@ def test_llm_client_ensure_model_from_models_endpoint(monkeypatch) -> None:
     assert len(captured) == 1
 
 
+def test_external_api_key_uses_json_object_and_auth_header(monkeypatch) -> None:
+    client = LLMClient(
+        base_url="https://polza.ai/api/v1",
+        model="deepseek/deepseek-v4.1-flash-1214",
+        api_key="secret-test-key",
+    )
+    assert client.base_url == "https://polza.ai/api"
+    assert client.json_mode == "json_object"
+    assert client.model_name == "deepseek/deepseek-v4.1-flash-1214"
+
+    captured: list[dict] = []
+
+    def fake_request(path, payload=None, method="POST"):
+        captured.append({"path": path, "payload": payload, "method": method})
+        return {"choices": [{"message": {"content": '{"verdict":"correct","correctness":5}'}}]}
+
+    monkeypatch.setattr(client, "_request_json", fake_request)
+    parsed = client.chat_json(system="s", user="u", schema={"type": "object"}, name="j")
+    assert parsed["verdict"] == "correct"
+    payload = captured[0]["payload"]
+    assert payload["response_format"] == {"type": "json_object"}
+    assert "chat_template_kwargs" not in payload
+
+    # Проверяем, что сам HTTP-слой добавляет Authorization и не палит ключ в URL.
+    sent: dict = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b'{"data":[{"id":"m"}]}'
+
+    def fake_urlopen(request, timeout=None):
+        sent["url"] = request.full_url
+        sent["auth"] = request.get_header("Authorization")
+        return FakeResponse()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    http_client = LLMClient(
+        base_url="https://polza.ai/api/v1",
+        model="m",
+        api_key="secret-test-key",
+    )
+    assert http_client._request_json("/v1/models", None, "GET") == {"data": [{"id": "m"}]}
+    assert sent["url"] == "https://polza.ai/api/v1/models"
+    assert sent["auth"] == "Bearer secret-test-key"
+
+
+def test_chat_json_falls_back_from_json_schema_to_json_object(monkeypatch) -> None:
+    client = LLMClient(model="test-model")  # без ключа: сначала json_schema
+    assert client.json_mode == "json_schema"
+    calls: list[dict] = []
+
+    def fake_request(path, payload=None, method="POST"):
+        calls.append(payload)
+        mode = (payload or {}).get("response_format", {}).get("type")
+        if mode == "json_schema":
+            raise RuntimeError("HTTP 400 от сервера: unsupported response_format")
+        return {"choices": [{"message": {"content": '{"ok": true}'}}]}
+
+    monkeypatch.setattr(client, "_request_json", fake_request)
+    assert client.chat_json(system="s", user="u", schema={"type": "object"}) == {"ok": True}
+    modes = [c.get("response_format", {}).get("type") for c in calls]
+    assert modes == ["json_schema", "json_object"]
+
+
 def test_dry_run_model_calls_tool_once_then_final() -> None:
     model = DryRunModel()
     tools = [

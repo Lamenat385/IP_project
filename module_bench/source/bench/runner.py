@@ -81,7 +81,7 @@ class RunConfig:
     max_steps: int = 6
     max_tool_calls: int = 4
     max_context_chars: int = 6000
-    max_tokens: int = 1536
+    max_tokens: int = 4096
     temperature: float = 0.0
     seed: int | None = 42
     require_tool_use: bool = True
@@ -153,19 +153,42 @@ def run_task(
     tool_records: list[dict[str, Any]] = []
     stopped_reason = "final"
     error: str | None = None
+    final_hint_sent = False
 
     try:
         while model_calls < config.max_steps:
+            is_last_step = model_calls == config.max_steps - 1
+            budget_exhausted = (config.max_context_chars - context_used) < 2
+            tool_budget_exhausted = config.max_tool_calls > 0 and tool_call_count >= config.max_tool_calls
+            tools_for_call: list[dict[str, Any]] | None = tool_schemas if tool_schemas else None
+            # Резервируем последний шаг под финальный ответ и принудительно
+            # переводим модель в режим ответа, когда лимиты инструментов/контекста
+            # исчерпаны: иначе на сложной задаче можно остаться без ответа.
+            if tools and tools_for_call and (is_last_step or tool_budget_exhausted or (budget_exhausted and tool_call_count > 0)):
+                tools_for_call = None
+                if not final_hint_sent:
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "Лимит шагов или вызовов инструментов исчерпан. Сформулируй "
+                                "окончательный развёрнутый ответ по уже полученным результатам, "
+                                "не вызывая инструменты."
+                            ),
+                        }
+                    )
+                    final_hint_sent = True
+
             response = model.chat(
                 messages,
-                tools=tool_schemas if tool_schemas else None,
+                tools=tools_for_call,
                 temperature=config.temperature,
                 max_tokens=config.max_tokens,
                 seed=config.seed,
             )
             model_calls += 1
 
-            if response.tool_calls and tools:
+            if response.tool_calls and tools and tools_for_call is not None:
                 messages.append(_assistant_tool_message(response))
                 for call in response.tool_calls:
                     if tool_call_count >= config.max_tool_calls:
@@ -238,6 +261,7 @@ def run_task(
                 # выродится в clean-режим.
                 if (
                     tools
+                    and tools_for_call is not None
                     and config.require_tool_use
                     and tool_call_count == 0
                     and tool_nudges < config.max_tool_nudges
@@ -260,7 +284,7 @@ def run_task(
                 answer = content
                 stopped_reason = "final"
                 break
-            stopped_reason = "empty_response"
+            stopped_reason = "max_steps" if model_calls >= config.max_steps else "empty_response"
             break
 
         if not answer and stopped_reason == "final":

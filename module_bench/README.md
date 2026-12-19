@@ -17,10 +17,12 @@
 модель); метрики: правильность, отсутствие галлюцинаций, логическая
 безупречность решения.
 
-> Каркас проверен dry-run на заглушках и 44 офлайн-тестами. Реальный дымовой
-> прогон на двух заданиях (`B040`, `B066`) во всех трёх конфигурациях на
-> `Qwen4-35B-A3B-UD-IQ4_XS` с оценкой LLM-судьёй лежит в
-> `runs/real_smoke_b040_b066_v3/` (каталог `runs/`, в git не входит).
+> Каркас проверен dry-run на заглушках и 48 офлайн-тестами. Реальные прогоны:
+> `runs/real_smoke_b040_b066_v3/` — два задания на локальной
+> `Qwen4-35B-A3B-UD-IQ4_XS` с судьёй на той же модели;
+> `runs/hard_B047_judge_deepseek_v2/` — сложное задание `B047` (собственные
+> значения и базис, hard) с судьёй `deepseek/deepseek-v4.1-flash-1214` через
+> Polza.ai. Каталог `runs/` в git не входит.
 
 ## Датасет (`data/tasks.jsonl`)
 
@@ -116,7 +118,12 @@
   модель пытается дать финальный ответ без вызова, ей отправляется напоминание
   (до 2 раз, поле `tool_nudges` в результате). Флаг `--allow-tool-skip`
   отключает это требование;
-- `temperature=0`, `seed=42`, `max_tokens=1536` по умолчанию.
+- последний шаг (`max_steps`) и исчерпание лимита инструментов/контекста
+  резервируются под финальный ответ: инструменты отключаются, модели
+  отправляется напоминание сформулировать ответ по уже полученным данным —
+  так сложная задача не остаётся без ответа;
+- `temperature=0`, `seed=42`, `max_tokens=4096` для ответа агента и
+  `judge_max_tokens=1536` для судьи по умолчанию.
 
 ### RAG (`rag`)
 
@@ -179,6 +186,19 @@ verification-заданий найденную и исправленную ош�
 `judge_error`, запись получает вердикт `judge_error` и не портит остальные
 оценки.
 
+Судьёй может быть как локальная модель llama.cpp, так и внешний
+OpenAI-совместимый API (например, Polza.ai с `deepseek/deepseek-v4.1-flash-1214`):
+- `--judge-url https://polza.ai/api/v1`
+- `--judge-model deepseek/deepseek-v4.1-flash-1214`
+- `--judge-api-key-env POLZA_API_KEY` — ключ берётся из переменной окружения
+  (рекомендуется; ключ не пишется в файлы и `run_meta.json`);
+- `--judge-json-mode auto|json_schema|json_object|none` — по умолчанию при
+  наличии API-ключа используется `json_object` с автоматическим fallback на
+  `none` при ошибке 400/422; для llama.cpp — `json_schema`.
+Нормализатор судьи принимает и ответы внешних моделей, где вместо
+`reasoning` пришло `summary`, а `answer_matches` опущен (выводится из
+вердикта и балла).
+
 Метрики отчёта:
 
 - правильность: средний балл 0–5 и процент от максимума;
@@ -226,6 +246,13 @@ python bench.py report --run-dir runs\eval_001
 
 # или одной командой
 python bench.py pipeline --configs clean rag db --out-dir runs\eval_001 --judge-model <модель-судьи>
+
+# судья через Polza.ai (ключ только в переменной окружения):
+$env:POLZA_API_KEY = "<ваш ключ>"
+python bench.py pipeline --ids B047 --configs clean rag db --out-dir runs\eval_b047 `
+  --judge-url https://polza.ai/api/v1 `
+  --judge-model deepseek/deepseek-v4.1-flash-1214 `
+  --judge-api-key-env POLZA_API_KEY --judge-json-mode json_object
 ```
 
 Полезные флаги:
@@ -243,7 +270,9 @@ python bench.py pipeline --configs clean rag db --out-dir runs\eval_001 --judge-
 | `--max-steps`, `--max-tool-calls` | 6, 4 | лимиты агентского цикла |
 | `--allow-tool-skip` | выкл. | разрешить RAG/DB отвечать без единого вызова инструмента |
 | `--max-context-chars` | 6000 | единый бюджет контекста инструментов RAG и DB |
-| `--max-tokens`, `--temperature`, `--seed` | 1536, 0.0, 42 | параметры генерации |
+| `--max-tokens`, `--temperature`, `--seed` | 4096, 0.0, 42 | параметры генерации ответа агента |
+| `--judge-max-tokens` | 1536 | максимум токенов ответа судьи (для `judge`/`pipeline`) |
+| `--judge-url`, `--judge-api-key-env`, `--judge-json-mode` | — | внешний OpenAI-совместимый API судьи (Polza.ai и т.п.) |
 | `--chunk-size`, `--overlap`, `--rag-top-k` | 1000, 150, 5 | параметры RAG |
 | `--db-limit` | 5 | `limit` по умолчанию для `search_knowledge` |
 | `--embeddings-url`, `--embedding-model`, `--hybrid-alpha` | выкл., —, 0.5 | гибрид BM25 + эмбеддинги (позже) |
@@ -292,7 +321,7 @@ module_bench/
 │   ├── judge.py               # LLM-судья, JUDGE_SCHEMA, DryRunJudge
 │   ├── report.py              # метрики, report.json / report.md
 │   └── cli.py                 # argparse-команды
-└── tests/                     # 44 офлайн-теста (фейковые модели, временные БД)
+└── tests/                     # 48 офлайн-тестов (фейковые модели, временные БД)
 ```
 
 ## Тесты

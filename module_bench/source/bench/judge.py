@@ -111,7 +111,10 @@ def build_judge_prompt(task: Task, answer: str) -> tuple[str, str]:
         f"ЭТАЛОННЫЙ ОТВЕТ:\n{task.answer}\n\n"
         f"КЛЮЧЕВЫЕ ПУНКТЫ ДЛЯ ПРОВЕРКИ:\n{key_points}\n\n"
         f"РЕШЕНИЕ АГЕНТА (оценивается):\n{answer if answer.strip() else '<пустой ответ>'}\n\n"
-        "Оцени решение агента строго по критериям и верни JSON по схеме. "
+        "Оцени решение агента строго по критериям и верни только JSON-объект с "
+        "ключами correctness (целое 0–5), answer_matches (boolean), hallucinations "
+        "(массив строк), logic_errors (массив строк), verdict (correct/partial/incorrect) "
+        "и reasoning (строка). Не переименовывай ключи и не добавляй лишние. "
         "Помни о согласованности: correctness=4 или 5 при verdict=correct, 2 или 3 "
         "при verdict=partial, 0–2 при verdict=incorrect."
     )
@@ -144,15 +147,23 @@ def normalize_judgment(response: Any) -> dict[str, Any]:
     if correctness != raw_correctness or not 0 <= correctness <= 5:
         raise ValueError("correctness должен быть целым числом 0..5")
 
-    raw_matches = response.get("answer_matches")
-    if not isinstance(raw_matches, bool):
-        raise ValueError("answer_matches должен быть boolean")
-
     verdict = response.get("verdict")
     if verdict not in ("correct", "partial", "incorrect"):
         raise ValueError("verdict должен быть correct/partial/incorrect")
 
+    raw_matches = response.get("answer_matches")
+    if raw_matches is None:
+        # Некоторые OpenAI-совместимые судьи опускают поле; выводим из вердикта.
+        raw_matches = verdict == "correct" and correctness >= 4
+    elif not isinstance(raw_matches, bool):
+        raise ValueError("answer_matches должен быть boolean")
+
     reasoning = response.get("reasoning")
+    if reasoning is None:
+        # Внешние модели могут назвать поле summary/explanation.
+        reasoning = response.get("summary")
+        if reasoning is None:
+            reasoning = response.get("explanation") or ""
     if not isinstance(reasoning, str):
         raise ValueError("reasoning должен быть строкой")
 

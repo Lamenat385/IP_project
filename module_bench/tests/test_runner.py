@@ -214,6 +214,38 @@ def test_require_tool_use_nudges_model_before_final_answer() -> None:
     )
 
 
+def test_final_answer_is_forced_when_tool_budget_exhausted() -> None:
+    task = _task()
+
+    class OneToolThenFinalModel:
+        model_name = "one-tool-then-final"
+
+        def __init__(self) -> None:
+            self.tools_seen: list[Any] = []
+
+        def chat(self, messages, tools=None, **kwargs):
+            self.tools_seen.append(tools)
+            if tools:
+                return AssistantMessage(
+                    tool_calls=[ToolCall(id="c1", name="retrieve_chunks", arguments={"query": "эллипс"})]
+                )
+            return AssistantMessage(content="Финальный ответ после исчерпания лимита инструментов")
+
+    model = OneToolThenFinalModel()
+    result = run_task(
+        task,
+        model,
+        [RecordingTool()],
+        RunConfig(name="rag", max_steps=4, max_tool_calls=1, require_tool_use=False),
+    )
+    assert result["tool_call_count"] == 1
+    assert result["answer"] == "Финальный ответ после исчерпания лимита инструментов"
+    assert result["stopped_reason"] == "final"
+    assert result["model_calls"] == 2
+    assert model.tools_seen[0] is not None
+    assert model.tools_seen[1] is None  # на финальном шаге инструменты отключены
+
+
 def test_max_steps_and_model_error_are_recorded() -> None:
     task = _task()
 

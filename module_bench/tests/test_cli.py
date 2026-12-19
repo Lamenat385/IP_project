@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from source.bench.cli import main
+from argparse import Namespace
+
+from source.bench.cli import _judge_api_key_from_args, main
 from source.bench.runner import write_jsonl
 from source.bench.schema import filter_tasks, load_tasks
 
@@ -12,6 +14,20 @@ def _subset_dataset(path: Path, ids: list[str]) -> list:
     tasks = filter_tasks(load_tasks(Path(__file__).resolve().parents[1] / "data" / "tasks.jsonl"), ids=ids)
     write_jsonl(path, [task.to_dict() for task in tasks])
     return tasks
+
+
+def test_judge_api_key_resolution(monkeypatch) -> None:
+    monkeypatch.setenv("TEST_POLZA_KEY", "env-secret")
+    args = Namespace(judge_api_key="", judge_api_key_env="TEST_POLZA_KEY")
+    assert _judge_api_key_from_args(args) == "env-secret"
+    assert _judge_api_key_from_args(Namespace(judge_api_key="direct", judge_api_key_env="")) == "direct"
+    assert _judge_api_key_from_args(Namespace(judge_api_key="", judge_api_key_env="")) == ""
+    try:
+        _judge_api_key_from_args(Namespace(judge_api_key="", judge_api_key_env="MISSING_ENV_KEY"))
+    except ValueError as exc:
+        assert "MISSING_ENV_KEY" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("ожидалась ошибка о незаданной переменной окружения")
 
 
 def test_cli_validate_and_stats(dataset_path: Path, capsys) -> None:

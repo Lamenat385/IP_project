@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -76,6 +77,19 @@ def _add_run_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--llm-url", default="http://127.0.0.1:8080", help="URL llama.cpp сервера")
     parser.add_argument("--model", default="", help="id модели (пусто — первая из /v1/models)")
     parser.add_argument("--judge-model", default="", help="Отдельный id модели судьи для pipeline (переопределяет --model)")
+    parser.add_argument("--judge-url", default="", help="URL OpenAI-совместимого API судьи (по умолчанию --llm-url)")
+    parser.add_argument(
+        "--judge-api-key-env",
+        default="",
+        help="Имя переменной окружения с API-ключом судьи (рекомендуется вместо --judge-api-key)",
+    )
+    parser.add_argument("--judge-api-key", default="", help="API-ключ судьи напрямую (не рекомендуется: попадёт в историю команд)")
+    parser.add_argument(
+        "--judge-json-mode",
+        choices=["auto", "json_schema", "json_object", "none"],
+        default="auto",
+        help="Режим JSON-ответа судьи: auto = json_object при API-ключе, иначе json_schema",
+    )
     parser.add_argument("--max-steps", type=int, default=6, help="Максимум вызовов модели на задание")
     parser.add_argument("--max-tool-calls", type=int, default=4, help="Максимум вызовов инструментов на задание")
     parser.add_argument(
@@ -89,7 +103,8 @@ def _add_run_args(parser: argparse.ArgumentParser) -> None:
         default=6000,
         help="Единый бюджет символов на наблюдения инструментов (RAG и DB)",
     )
-    parser.add_argument("--max-tokens", type=int, default=1536, help="Максимум токенов ответа модели")
+    parser.add_argument("--max-tokens", type=int, default=4096, help="Максимум токенов ответа агента (по умолчанию 4096, чтобы не обрезать сложные развёрнутые решения)")
+    parser.add_argument("--judge-max-tokens", type=int, default=1536, help="Максимум токенов ответа LLM-судьи")
     parser.add_argument("--temperature", type=float, default=0.0, help="Температура генерации")
     parser.add_argument("--seed", type=int, default=42, help="Seed генерации")
     parser.add_argument("--chunk-size", type=int, default=1000, help="Размер чанка cleaned.md для RAG")
@@ -218,6 +233,7 @@ def _run_configs(args: argparse.Namespace, selected: list[Any], out_dir: Path) -
             "require_tool_use": not bool(getattr(args, "allow_tool_skip", False)),
             "max_context_chars": args.max_context_chars,
             "max_tokens": args.max_tokens,
+            "judge_max_tokens": getattr(args, "judge_max_tokens", 1536),
             "temperature": args.temperature,
             "seed": args.seed,
             "chunk_size": args.chunk_size,
@@ -305,15 +321,32 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _judge_api_key_from_args(args: argparse.Namespace) -> str:
+    direct = str(getattr(args, "judge_api_key", "") or "")
+    if direct:
+        return direct
+    env_name = str(getattr(args, "judge_api_key_env", "") or "")
+    if env_name:
+        value = os.environ.get(env_name, "")
+        if not value:
+            raise ValueError(f"переменная окружения {env_name} не задана или пуста")
+        return value
+    return ""
+
+
 def _judge_model_from_args(args: argparse.Namespace) -> Any:
     if args.dry_run:
         return DryRunJudge()
+    key = _judge_api_key_from_args(args)
+    json_mode = getattr(args, "judge_json_mode", "auto")
     return LLMClient(
-        base_url=args.llm_url,
+        base_url=getattr(args, "judge_url", "") or args.llm_url,
         model=args.judge_model or args.model,
-        max_tokens=args.max_tokens,
+        max_tokens=getattr(args, "judge_max_tokens", None) or args.max_tokens,
         temperature=0.0,
         seed=args.seed,
+        api_key=key,
+        json_mode=None if json_mode == "auto" else json_mode,
     )
 
 
@@ -323,10 +356,24 @@ def _add_judge_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--configs", nargs="+", choices=CONFIG_NAMES, default=None, help="Конфигурации (по умолчанию — найденные файлы)")
     parser.add_argument("--out-dir", type=Path, default=None, help="Куда сохранить judgments_<config>.jsonl (по умолчанию run-dir)")
     parser.add_argument("--dry-run", action="store_true", help="Заглушка судьи без вызова llama.cpp")
-    parser.add_argument("--llm-url", default="http://127.0.0.1:8080", help="URL llama.cpp сервера")
+    parser.add_argument("--llm-url", default="http://127.0.0.1:8080", help="URL llama.cpp сервера агента")
     parser.add_argument("--model", default="", help="id модели судьи (пусто — /v1/models)")
     parser.add_argument("--judge-model", default="", help="Отдельный id модели судьи (переопределяет --model)")
+    parser.add_argument("--judge-url", default="", help="URL OpenAI-совместимого API судьи (например https://polza.ai/api/v1)")
+    parser.add_argument(
+        "--judge-api-key-env",
+        default="",
+        help="Имя переменной окружения с API-ключом судьи (рекомендуется вместо --judge-api-key)",
+    )
+    parser.add_argument("--judge-api-key", default="", help="API-ключ судьи напрямую (не рекомендуется: попадёт в историю команд)")
+    parser.add_argument(
+        "--judge-json-mode",
+        choices=["auto", "json_schema", "json_object", "none"],
+        default="auto",
+        help="Режим JSON-ответа судьи: auto = json_object при API-ключе, иначе json_schema",
+    )
     parser.add_argument("--max-tokens", type=int, default=1536, help="Максимум токенов судьи")
+    parser.add_argument("--judge-max-tokens", type=int, default=1536, help="Максимум токенов судьи (приоритетнее --max-tokens)")
     parser.add_argument("--seed", type=int, default=42, help="Seed судьи")
 
 
