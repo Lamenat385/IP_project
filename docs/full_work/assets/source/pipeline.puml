@@ -1,0 +1,24 @@
+﻿@startuml
+skinparam monochrome true
+skinparam shadowing false
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 17
+skinparam ArrowFontSize 15
+skinparam componentStyle rectangle
+skinparam padding 4
+skinparam dpi 220
+top to bottom direction
+
+rectangle "PDF-пособия\n(module_searcher)" as PDF
+rectangle "cleaned.md\n(module_pdf2md, Docling)" as MD
+rectangle "journal.jsonl\n(module_database_maker / run.py)" as J
+database "knowledge.db\n(kb.py, SQLite + FTS5)" as DB
+rectangle "Рекурсивный поиск и MCP\n(module_tools)" as T
+rectangle "Ответ ИИ-агенту или\nвеб-дашборду (module_web)" as OUT
+
+PDF --> MD : очистка
+MD --> J : извлечение записей
+J --> DB : сборка дерева
+DB --> T : запрос
+T --> OUT : найденные записи
+@enduml

@@ -1,0 +1,87 @@
+﻿@startuml
+skinparam monochrome true
+skinparam shadowing false
+skinparam defaultFontName Serif
+skinparam defaultFontSize 16
+skinparam ArrowFontSize 14
+skinparam dpi 220
+hide circle
+skinparam linetype ortho
+
+entity "meta" as meta {
+  * key : TEXT <<PK>>
+  --
+  value : TEXT
+}
+entity "journals" as journals {
+  * journal_id : INTEGER <<PK>>
+  --
+  sha256 : TEXT
+  path : TEXT
+  imported_at : TEXT
+  records_total : INTEGER
+  records_new : INTEGER
+  records_dup : INTEGER
+  status : TEXT
+}
+entity "records" as records {
+  * uid : TEXT <<PK>>
+  --
+  label : TEXT
+  summary : TEXT
+  text : TEXT
+}
+entity "occurrences" as occurrences {
+  * journal_id : INTEGER <<PK, FK>>
+  * source_id : TEXT <<PK>>
+  --
+  uid : TEXT <<FK>>
+  block_id : TEXT
+  doc : TEXT
+  heading_path : TEXT
+  char_start : INTEGER
+  char_end : INTEGER
+  line_start : INTEGER
+  line_end : INTEGER
+  run_id : TEXT
+  prompt_version : TEXT
+  created_at : TEXT
+}
+entity "nodes" as nodes {
+  * node_id : INTEGER <<PK>>
+  --
+  parent_id : INTEGER <<FK>>
+  title : TEXT
+  summary : TEXT
+  keywords : TEXT
+  depth : INTEGER
+  path : TEXT
+  dirty : INTEGER
+  created_at : TEXT
+}
+entity "node_records" as node_records {
+  * node_id : INTEGER <<PK, FK>>
+  * uid : TEXT <<PK, FK>>
+}
+entity "records_fts\n(FTS5)" as records_fts {
+  uid : TEXT
+  label : TEXT
+  summary : TEXT
+  text : TEXT
+}
+entity "nodes_fts\n(FTS5)" as nodes_fts {
+  node_id : INTEGER
+  title : TEXT
+  summary : TEXT
+  keywords : TEXT
+}
+
+journals ||--o{ occurrences : "1 : N"
+records ||--o{ occurrences : "1 : N"
+records ||--o{ node_records : "1 : N"
+nodes ||--o{ node_records : "1 : N"
+nodes ||--o{ nodes : "parent_id"
+records .. records_fts : "индекс"
+nodes .. nodes_fts : "индекс"
+@enduml
+

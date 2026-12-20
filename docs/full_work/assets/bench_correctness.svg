@@ -1,0 +1,39 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" width="820" height="440" viewBox="0 0 820 440">
+<rect x="0" y="0" width="820" height="440" fill="#ffffff"/>
+<line x1="90" y1="350.0" x2="780" y2="350.0" stroke="#bfbfbf" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="78" y="356.0" font-family="Times New Roman, serif" font-size="20" text-anchor="end" fill="#000">0</text>
+<line x1="90" y1="298.0" x2="780" y2="298.0" stroke="#bfbfbf" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="78" y="304.0" font-family="Times New Roman, serif" font-size="20" text-anchor="end" fill="#000">20</text>
+<line x1="90" y1="246.0" x2="780" y2="246.0" stroke="#bfbfbf" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="78" y="252.0" font-family="Times New Roman, serif" font-size="20" text-anchor="end" fill="#000">40</text>
+<line x1="90" y1="194.0" x2="780" y2="194.0" stroke="#bfbfbf" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="78" y="200.0" font-family="Times New Roman, serif" font-size="20" text-anchor="end" fill="#000">60</text>
+<line x1="90" y1="142.0" x2="780" y2="142.0" stroke="#bfbfbf" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="78" y="148.0" font-family="Times New Roman, serif" font-size="20" text-anchor="end" fill="#000">80</text>
+<line x1="90" y1="90.0" x2="780" y2="90.0" stroke="#bfbfbf" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="78" y="96.0" font-family="Times New Roman, serif" font-size="20" text-anchor="end" fill="#000">100</text>
+<line x1="90" y1="90" x2="90" y2="350" stroke="#000" stroke-width="1.5"/>
+<line x1="90" y1="350" x2="780" y2="350" stroke="#000" stroke-width="1.5"/>
+<text x="28" y="220.0" font-family="Times New Roman, serif" font-size="22" text-anchor="middle" transform="rotate(-90 28 220.0)" fill="#000">Правильность, %</text>
+<rect x="136.5" y="107.4" width="68" height="242.6" fill="#d9d9d9" stroke="#000" stroke-width="1.2"/>
+<text x="170.5" y="99.4" font-family="Times New Roman, serif" font-size="20" text-anchor="middle" fill="#000">93.3</text>
+<rect x="228.5" y="122.0" width="68" height="228.0" fill="#8c8c8c" stroke="#000" stroke-width="1.2"/>
+<text x="262.5" y="114.0" font-family="Times New Roman, serif" font-size="20" text-anchor="middle" fill="#000">87.7</text>
+<rect x="320.5" y="112.9" width="68" height="237.1" fill="#3a3a3a" stroke="#000" stroke-width="1.2"/>
+<text x="354.5" y="104.9" font-family="Times New Roman, serif" font-size="20" text-anchor="middle" fill="#000">91.2</text>
+<text x="262.5" y="384" font-family="Times New Roman, serif" font-size="22" text-anchor="middle" fill="#000">Qwen4-35B-A3B</text>
+<rect x="481.5" y="136.5" width="68" height="213.5" fill="#d9d9d9" stroke="#000" stroke-width="1.2"/>
+<text x="515.5" y="128.5" font-family="Times New Roman, serif" font-size="20" text-anchor="middle" fill="#000">82.1</text>
+<rect x="573.5" y="131.6" width="68" height="218.4" fill="#8c8c8c" stroke="#000" stroke-width="1.2"/>
+<text x="607.5" y="123.6" font-family="Times New Roman, serif" font-size="20" text-anchor="middle" fill="#000">84.0</text>
+<rect x="665.5" y="129.5" width="68" height="220.5" fill="#3a3a3a" stroke="#000" stroke-width="1.2"/>
+<text x="699.5" y="121.5" font-family="Times New Roman, serif" font-size="20" text-anchor="middle" fill="#000">84.8</text>
+<text x="607.5" y="384" font-family="Times New Roman, serif" font-size="22" text-anchor="middle" fill="#000">Qwen3.5-4B</text>
+<rect x="90" y="28" width="26" height="18" fill="#d9d9d9" stroke="#000" stroke-width="1"/>
+<text x="124" y="44" font-family="Times New Roman, serif" font-size="19" fill="#000">clean</text>
+<rect x="209" y="28" width="26" height="18" fill="#8c8c8c" stroke="#000" stroke-width="1"/>
+<text x="243" y="44" font-family="Times New Roman, serif" font-size="19" fill="#000">RAG</text>
+<rect x="373" y="28" width="26" height="18" fill="#3a3a3a" stroke="#000" stroke-width="1"/>
+<text x="407" y="44" font-family="Times New Roman, serif" font-size="19" fill="#000">БД знаний</text>
+</svg>
+

@@ -1,0 +1,67 @@
+﻿@startuml
+skinparam monochrome true
+skinparam shadowing false
+skinparam defaultFontName Serif
+skinparam defaultFontSize 17
+skinparam ArrowFontSize 15
+skinparam componentStyle rectangle
+skinparam dpi 220
+left to right direction
+
+actor "Пользователь" as User
+actor "ИИ-агент /\nMCP-клиент" as Agent
+cloud "DuckDuckGo" as DDG
+cloud "llama.cpp\n(OpenAI-совместимый API)" as LLM
+cloud "Polza.ai API\n(эмбеддинги, судья)" as Polza
+
+package "module_web" {
+  component "HTTP-сервер\nи веб-интерфейс" as Web
+}
+package "module_searcher" {
+  component "Поиск и отбор PDF" as Searcher
+}
+package "module_pdf2md" {
+  component "docconvert\n(Docling)" as Pdf2md
+}
+package "module_database_maker" {
+  component "run.py\nизвлечение записей" as Journal
+  component "kb.py\nдерево знаний" as KB
+}
+package "module_tools" {
+  component "search.py\nрекурсивный поиск" as Search
+  component "mcp_server.py" as MCP
+}
+package "module_bench" {
+  component "bench.py\nclean / RAG / БД" as Bench
+}
+database "workspace/pdfs" as PDFs
+database "cleaned.md" as Cleaned
+database "journals/\njournal.jsonl" as JournalFile
+database "knowledge.db\n(SQLite + FTS5)" as DB
+
+User --> Web
+Web --> Searcher
+Web --> Pdf2md
+Web --> Journal
+Web --> KB
+Web --> DB : аналитика (read-only)
+Searcher --> DDG
+Searcher --> LLM : релевантность
+Searcher --> PDFs
+Pdf2md --> PDFs
+Pdf2md --> Cleaned
+Journal --> Cleaned
+Journal --> LLM
+Journal --> JournalFile
+KB --> JournalFile
+KB --> LLM
+KB --> DB
+Search --> DB
+Search --> LLM
+MCP --> Search
+Agent --> MCP
+Bench --> Search : конфигурации RAG и БД
+Bench --> LLM : ответы агента
+Bench --> Polza : эмбеддинги и оценка
+@enduml
+

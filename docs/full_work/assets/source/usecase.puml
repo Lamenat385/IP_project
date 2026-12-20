@@ -1,0 +1,32 @@
+﻿@startuml
+skinparam monochrome true
+skinparam shadowing false
+skinparam defaultFontName Serif
+skinparam defaultFontSize 18
+skinparam ArrowFontSize 16
+skinparam dpi 220
+left to right direction
+
+actor "Пользователь" as User
+actor "ИИ-агент\n(MCP-клиент)" as Agent
+
+rectangle "Инструмент построения базы знаний" {
+  usecase "Найти и загрузить PDF" as UC1
+  usecase "Очистить PDF в текст" as UC2
+  usecase "Сформировать журнал записей" as UC3
+  usecase "Собрать, дополнить или слить дерево знаний" as UC4
+  usecase "Просмотреть аналитику и найти записи" as UC5
+  usecase "Провести бенчмарк" as UC6
+  usecase "Получить знания через search_knowledge" as UC7
+}
+
+User --> UC1
+User --> UC2
+User --> UC3
+User --> UC4
+User --> UC5
+User --> UC6
+Agent --> UC7
+@enduml
+
+
