@@ -179,7 +179,10 @@ python bench.py report --run-dir runs\eval_001
   `module_bench/runs/hard_B047_judge_deepseek_v2/`.
 - RAG on embeddings smoke artifacts (ignored):
   `module_bench/runs/rag_embeddings_smoke/`.
-- Tests: `python -m pytest -q` (52 offline tests).
+- Progress: `run`/`judge`/`pipeline` print per-item percentage lines (config and
+  overall, elapsed/ETA) and atomically update `<out-dir>/progress.json`
+  (`source/bench/progress.py`).
+- Tests: `python -m pytest -q` (56 offline tests).
 
 ## module_web
 

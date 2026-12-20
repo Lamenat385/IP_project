@@ -232,6 +232,7 @@ def judge_answers(
     judge_model: Any,
     *,
     output_dir: str | Path | None = None,
+    on_result: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Оценить ответы всех конфигураций и сохранить ``judgments_<config>.jsonl``."""
 
@@ -243,27 +244,30 @@ def judge_answers(
             task_id = str(answer_record.get("task_id", ""))
             task = tasks_by_id.get(task_id)
             if task is None:
-                judgments.append(
-                    {
-                        "task_id": task_id,
-                        "config": config_name,
-                        "dry_run": bool(getattr(judge_model, "dry_run", False)),
-                        "judge_model": str(getattr(judge_model, "model_name", type(judge_model).__name__)),
-                        "correctness": None,
-                        "answer_matches": None,
-                        "hallucinations": [],
-                        "logic_errors": [],
-                        "hallucination_free": False,
-                        "logically_sound": False,
-                        "verdict": "judge_error",
-                        "reasoning": "",
-                        "judge_error": f"задание {task_id!r} отсутствует в датасете",
-                    }
-                )
+                judgment = {
+                    "task_id": task_id,
+                    "config": config_name,
+                    "dry_run": bool(getattr(judge_model, "dry_run", False)),
+                    "judge_model": str(getattr(judge_model, "model_name", type(judge_model).__name__)),
+                    "correctness": None,
+                    "answer_matches": None,
+                    "hallucinations": [],
+                    "logic_errors": [],
+                    "hallucination_free": False,
+                    "logically_sound": False,
+                    "verdict": "judge_error",
+                    "reasoning": "",
+                    "judge_error": f"задание {task_id!r} отсутствует в датасете",
+                }
+                judgments.append(judgment)
+                if on_result is not None:
+                    on_result(config_name, judgment)
                 continue
             judgment = judge_one(task, str(answer_record.get("answer", "")), judge_model)
             judgment["config"] = config_name
             judgments.append(judgment)
+            if on_result is not None:
+                on_result(config_name, judgment)
         results[config_name] = judgments
         if output_dir is not None:
             write_jsonl(Path(output_dir) / f"judgments_{config_name}.jsonl", judgments)

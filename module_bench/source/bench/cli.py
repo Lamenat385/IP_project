@@ -19,6 +19,7 @@ from typing import Any, Callable, Sequence
 
 from .client import DryRunModel, LLMClient
 from .judge import DryRunJudge, judge_answers
+from .progress import ProgressTracker
 from .report import build_report, write_report
 from .retrieval import HttpEmbeddings
 from .runner import (
@@ -265,6 +266,29 @@ def _run_configs(args: argparse.Namespace, selected: list[Any], out_dir: Path) -
         for name in args.configs
     }
     all_results: dict[str, list[dict[str, Any]]] = {}
+    total_steps = len(selected) * len(args.configs)
+    tracker = ProgressTracker(out_dir, "run", total_steps)
+    tracker.start()
+    config_done = {name: 0 for name in args.configs}
+
+    def on_result(name: str, record: dict[str, Any]) -> None:
+        config_done[name] = config_done.get(name, 0) + 1
+        status = "ok"
+        if record.get("error"):
+            status = "error"
+        elif record.get("stopped_reason") not in (None, "final"):
+            status = str(record.get("stopped_reason"))
+        elif not str(record.get("answer", "")).strip():
+            status = "empty"
+        tracker.update(
+            config=name,
+            config_done=config_done[name],
+            config_total=len(selected),
+            task_id=str(record.get("task_id", "")),
+            status=status,
+            duration_s=float(record.get("duration_s", 0.0) or 0.0),
+        )
+
     for name in args.configs:
         model_factory, tools_factory = _build_runtime(args, name)
         # model_factory/tools_factory уже привязаны к config через замыкание,
@@ -276,8 +300,10 @@ def _run_configs(args: argparse.Namespace, selected: list[Any], out_dir: Path) -
             tools_factory=tools_factory,
             run_configs={name: run_configs[name]},
             output_dir=out_dir,
+            on_result=on_result,
         )
         all_results.update(result)
+    tracker.finish()
     meta = {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "dry_run": dry_run,
@@ -442,6 +468,35 @@ def _add_judge_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--seed", type=int, default=42, help="Seed судьи")
 
 
+def _judge_with_progress(
+    tasks: Sequence[Any],
+    answers: dict[str, list[dict[str, Any]]],
+    judge_model: Any,
+    out_dir: Path,
+) -> dict[str, list[dict[str, Any]]]:
+    total = sum(len(records) for records in answers.values())
+    tracker = ProgressTracker(out_dir, "judge", total)
+    tracker.start()
+    config_done = {name: 0 for name in answers}
+
+    def on_result(name: str, judgment: dict[str, Any]) -> None:
+        config_done[name] = config_done.get(name, 0) + 1
+        status = str(judgment.get("verdict") or "?")
+        if judgment.get("judge_error"):
+            status = "judge_error"
+        tracker.update(
+            config=name,
+            config_done=config_done[name],
+            config_total=len(answers[name]),
+            task_id=str(judgment.get("task_id", "")),
+            status=status,
+        )
+
+    judgments = judge_answers(tasks, answers, judge_model, output_dir=out_dir, on_result=on_result)
+    tracker.finish()
+    return judgments
+
+
 def cmd_judge(args: argparse.Namespace) -> int:
     try:
         tasks = load_tasks(args.tasks)
@@ -452,7 +507,7 @@ def cmd_judge(args: argparse.Namespace) -> int:
     answers = _load_answers(args.run_dir, configs)
     out_dir = args.out_dir or args.run_dir
     judge_model = _judge_model_from_args(args)
-    judgments = judge_answers(tasks, answers, judge_model, output_dir=out_dir)
+    judgments = _judge_with_progress(tasks, answers, judge_model, out_dir)
     print(f"{'DRY-RUN' if args.dry_run else 'JUDGE'}: оценено конфигураций: {len(judgments)}")
     for name, records in judgments.items():
         print(f"  {name}: {len(records)} оценок -> {out_dir / f'judgments_{name}.jsonl'}")
@@ -497,7 +552,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
     out_dir = args.out_dir or _default_run_dir(bool(args.dry_run))
     answers = _run_configs(args, selected, out_dir)
     judge_model = _judge_model_from_args(args)
-    judgments = judge_answers(selected, answers, judge_model, output_dir=out_dir)
+    judgments = _judge_with_progress(selected, answers, judge_model, out_dir)
     report = build_report(selected, answers, judgments)
     json_path, md_path = write_report(report, out_dir)
     print(f"{'DRY-RUN' if args.dry_run else 'LIVE'} pipeline завершён: заданий {len(selected)}")
