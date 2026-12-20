@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -342,9 +343,18 @@ def run_benchmark(
     run_configs: Mapping[str, RunConfig] | None = None,
     output_dir: str | Path | None = None,
     on_result: Callable[[str, dict[str, Any]], None] | None = None,
+    workers: int = 1,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Прогнать задания во всех конфигурациях и (опционально) сохранить JSONL."""
+    """Прогнать задания во всех конфигурациях и (опционально) сохранить JSONL.
 
+    ``workers > 1`` выполняет задания конфигурации параллельно в пуле потоков
+    (запросы к llama.cpp серверу уходят одновременно в разные слоты), но
+    сохраняет исходный порядок результатов и вызывает ``on_result`` из
+    главного потока по мере готовности.
+    """
+
+    if int(workers) < 1:
+        raise ValueError("workers должен быть >= 1")
     overrides = dict(run_configs or {})
     all_results: dict[str, list[dict[str, Any]]] = {}
     for name in configs:
@@ -353,15 +363,33 @@ def run_benchmark(
         cfg = overrides.get(name, RunConfig(name=name))
         model = model_factory(name)
         tools = list(tools_factory(name, model))
-        results: list[dict[str, Any]] = []
-        for task in tasks:
+
+        def execute(task: Task) -> dict[str, Any]:
             result = run_task(task, model, tools, cfg)
             result["task_type"] = task.type
             result["task_topic"] = task.topic
             result["task_difficulty"] = task.difficulty
-            results.append(result)
-            if on_result is not None:
-                on_result(name, result)
+            return result
+
+        if int(workers) <= 1 or len(tasks) <= 1:
+            results: list[dict[str, Any]] = []
+            for task in tasks:
+                result = execute(task)
+                results.append(result)
+                if on_result is not None:
+                    on_result(name, result)
+        else:
+            ordered: list[dict[str, Any] | None] = [None] * len(tasks)
+            max_workers = min(int(workers), len(tasks))
+            with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=f"bench-{name}") as pool:
+                futures = {pool.submit(execute, task): index for index, task in enumerate(tasks)}
+                for future in as_completed(futures):
+                    index = futures[future]
+                    result = future.result()
+                    ordered[index] = result
+                    if on_result is not None:
+                        on_result(name, result)
+            results = [item for item in ordered if item is not None]
         all_results[name] = results
         if output_dir is not None:
             write_jsonl(Path(output_dir) / f"answers_{name}.jsonl", results)

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +98,59 @@ def test_normalize_judgment_validation() -> None:
     assert normalized_external["reasoning"] == "Всё верно."
     partial_external = dict(external, verdict="partial", correctness=3)
     assert normalize_judgment(partial_external)["answer_matches"] is False
+
+
+def test_parallel_judge_answers_preserves_order_and_runs_concurrently(tmp_path: Path) -> None:
+    class SlowJudge:
+        model_name = "slow-judge"
+        dry_run = False
+
+        def __init__(self) -> None:
+            self.lock = threading.Lock()
+            self.active = 0
+            self.max_active = 0
+            self.calls = 0
+
+        def chat_json(self, *, system: str, user: str, schema: dict[str, Any], name: str = "result") -> Any:
+            with self.lock:
+                self.active += 1
+                self.calls += 1
+                self.max_active = max(self.max_active, self.active)
+            time.sleep(0.05)
+            with self.lock:
+                self.active -= 1
+            return {
+                "correctness": 5,
+                "answer_matches": True,
+                "hallucinations": [],
+                "logic_errors": [],
+                "verdict": "correct",
+                "reasoning": "Верно.",
+            }
+
+    tasks = _load_tasks()
+    answers = {"clean": [{"task_id": task.id, "answer": "Ответ"} for task in tasks]}
+    judge = SlowJudge()
+    seen: list[str] = []
+    results = judge_answers(
+        tasks,
+        answers,
+        judge,
+        output_dir=tmp_path,
+        on_result=lambda name, record: seen.append(record["task_id"]),
+        workers=3,
+    )
+    assert [record["task_id"] for record in results["clean"]] == [t.id for t in tasks]
+    assert sorted(seen) == sorted(t.id for t in tasks)
+    assert judge.calls == 3
+    assert judge.max_active >= 2
+    assert len((tmp_path / "judgments_clean.jsonl").read_text(encoding="utf-8").splitlines()) == 3
+    try:
+        judge_answers(tasks, answers, judge, workers=0)
+    except ValueError as exc:
+        assert "workers" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("ожидалась ошибка workers=0")
 
 
 def test_judge_one_and_judge_answers_outputs(tmp_path: Path) -> None:

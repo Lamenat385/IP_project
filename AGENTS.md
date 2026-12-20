@@ -182,7 +182,9 @@ python bench.py report --run-dir runs\eval_001
 - Progress: `run`/`judge`/`pipeline` print per-item percentage lines (config and
   overall, elapsed/ETA) and atomically update `<out-dir>/progress.json`
   (`source/bench/progress.py`).
-- Tests: `python -m pytest -q` (56 offline tests).
+- Parallelism: `--workers N` (default 1) runs tasks/judgments in a thread pool
+  (llama.cpp server slots, result order preserved).
+- Tests: `python -m pytest -q` (58 offline tests).
 
 ## module_web
 

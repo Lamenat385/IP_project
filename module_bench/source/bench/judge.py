@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -233,18 +234,24 @@ def judge_answers(
     *,
     output_dir: str | Path | None = None,
     on_result: Callable[[str, dict[str, Any]], None] | None = None,
+    workers: int = 1,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Оценить ответы всех конфигураций и сохранить ``judgments_<config>.jsonl``."""
+    """Оценить ответы всех конфигураций и сохранить ``judgments_<config>.jsonl``.
 
+    ``workers > 1`` оценивает ответы конфигурации параллельно в пуле потоков,
+    сохраняя исходный порядок оценок и вызывая ``on_result`` из главного потока.
+    """
+
+    if int(workers) < 1:
+        raise ValueError("workers должен быть >= 1")
     tasks_by_id = {task.id: task for task in tasks}
     results: dict[str, list[dict[str, Any]]] = {}
     for config_name, answers in answers_by_config.items():
-        judgments: list[dict[str, Any]] = []
-        for answer_record in answers:
+        def evaluate(answer_record: Mapping[str, Any]) -> dict[str, Any]:
             task_id = str(answer_record.get("task_id", ""))
             task = tasks_by_id.get(task_id)
             if task is None:
-                judgment = {
+                return {
                     "task_id": task_id,
                     "config": config_name,
                     "dry_run": bool(getattr(judge_model, "dry_run", False)),
@@ -259,15 +266,30 @@ def judge_answers(
                     "reasoning": "",
                     "judge_error": f"задание {task_id!r} отсутствует в датасете",
                 }
+            judgment = judge_one(task, str(answer_record.get("answer", "")), judge_model)
+            judgment["config"] = config_name
+            return judgment
+
+        answers_list = list(answers)
+        judgments: list[dict[str, Any]] = []
+        if int(workers) <= 1 or len(answers_list) <= 1:
+            for answer_record in answers_list:
+                judgment = evaluate(answer_record)
                 judgments.append(judgment)
                 if on_result is not None:
                     on_result(config_name, judgment)
-                continue
-            judgment = judge_one(task, str(answer_record.get("answer", "")), judge_model)
-            judgment["config"] = config_name
-            judgments.append(judgment)
-            if on_result is not None:
-                on_result(config_name, judgment)
+        else:
+            ordered: list[dict[str, Any] | None] = [None] * len(answers_list)
+            max_workers = min(int(workers), len(answers_list))
+            with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=f"judge-{config_name}") as pool:
+                futures = {pool.submit(evaluate, record): index for index, record in enumerate(answers_list)}
+                for future in as_completed(futures):
+                    index = futures[future]
+                    judgment = future.result()
+                    ordered[index] = judgment
+                    if on_result is not None:
+                        on_result(config_name, judgment)
+            judgments = [item for item in ordered if item is not None]
         results[config_name] = judgments
         if output_dir is not None:
             write_jsonl(Path(output_dir) / f"judgments_{config_name}.jsonl", judgments)

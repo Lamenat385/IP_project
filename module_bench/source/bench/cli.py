@@ -91,6 +91,12 @@ def _add_run_args(parser: argparse.ArgumentParser) -> None:
         default="auto",
         help="Режим JSON-ответа судьи: auto = json_object при API-ключе, иначе json_schema",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Число параллельных заданий/оценок (запросы к серверу идут в разные слоты; 1 = последовательно)",
+    )
     parser.add_argument("--max-steps", type=int, default=6, help="Максимум вызовов модели на задание")
     parser.add_argument("--max-tool-calls", type=int, default=4, help="Максимум вызовов инструментов на задание")
     parser.add_argument(
@@ -301,6 +307,7 @@ def _run_configs(args: argparse.Namespace, selected: list[Any], out_dir: Path) -
             run_configs={name: run_configs[name]},
             output_dir=out_dir,
             on_result=on_result,
+            workers=int(getattr(args, "workers", 1)),
         )
         all_results.update(result)
     tracker.finish()
@@ -315,6 +322,7 @@ def _run_configs(args: argparse.Namespace, selected: list[Any], out_dir: Path) -
         "cleaned": str(args.cleaned),
         "db": str(args.db),
         "params": {
+            "workers": int(getattr(args, "workers", 1)),
             "max_steps": args.max_steps,
             "max_tool_calls": args.max_tool_calls,
             "require_tool_use": not bool(getattr(args, "allow_tool_skip", False)),
@@ -402,6 +410,8 @@ def cmd_stats(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    if int(getattr(args, "workers", 1)) < 1:
+        raise ValueError("--workers должен быть >= 1")
     selected = _select_tasks(args)
     out_dir = args.out_dir or _default_run_dir(bool(args.dry_run))
     results = _run_configs(args, selected, out_dir)
@@ -465,6 +475,12 @@ def _add_judge_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--max-tokens", type=int, default=16384, help="Максимум токенов судьи")
     parser.add_argument("--judge-max-tokens", type=int, default=16384, help="Максимум токенов судьи (приоритетнее --max-tokens)")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Число параллельных оценок судьи (1 = последовательно)",
+    )
     parser.add_argument("--seed", type=int, default=42, help="Seed судьи")
 
 
@@ -473,6 +489,8 @@ def _judge_with_progress(
     answers: dict[str, list[dict[str, Any]]],
     judge_model: Any,
     out_dir: Path,
+    *,
+    workers: int = 1,
 ) -> dict[str, list[dict[str, Any]]]:
     total = sum(len(records) for records in answers.values())
     tracker = ProgressTracker(out_dir, "judge", total)
@@ -492,12 +510,21 @@ def _judge_with_progress(
             status=status,
         )
 
-    judgments = judge_answers(tasks, answers, judge_model, output_dir=out_dir, on_result=on_result)
+    judgments = judge_answers(
+        tasks,
+        answers,
+        judge_model,
+        output_dir=out_dir,
+        on_result=on_result,
+        workers=int(workers),
+    )
     tracker.finish()
     return judgments
 
 
 def cmd_judge(args: argparse.Namespace) -> int:
+    if int(getattr(args, "workers", 1)) < 1:
+        raise ValueError("--workers должен быть >= 1")
     try:
         tasks = load_tasks(args.tasks)
     except DatasetError as exc:
@@ -507,7 +534,13 @@ def cmd_judge(args: argparse.Namespace) -> int:
     answers = _load_answers(args.run_dir, configs)
     out_dir = args.out_dir or args.run_dir
     judge_model = _judge_model_from_args(args)
-    judgments = _judge_with_progress(tasks, answers, judge_model, out_dir)
+    judgments = _judge_with_progress(
+        tasks,
+        answers,
+        judge_model,
+        out_dir,
+        workers=int(getattr(args, "workers", 1)),
+    )
     print(f"{'DRY-RUN' if args.dry_run else 'JUDGE'}: оценено конфигураций: {len(judgments)}")
     for name, records in judgments.items():
         print(f"  {name}: {len(records)} оценок -> {out_dir / f'judgments_{name}.jsonl'}")
@@ -548,11 +581,19 @@ def _add_pipeline_args(parser: argparse.ArgumentParser) -> None:
 
 
 def cmd_pipeline(args: argparse.Namespace) -> int:
+    if int(getattr(args, "workers", 1)) < 1:
+        raise ValueError("--workers должен быть >= 1")
     selected = _select_tasks(args)
     out_dir = args.out_dir or _default_run_dir(bool(args.dry_run))
     answers = _run_configs(args, selected, out_dir)
     judge_model = _judge_model_from_args(args)
-    judgments = _judge_with_progress(selected, answers, judge_model, out_dir)
+    judgments = _judge_with_progress(
+        selected,
+        answers,
+        judge_model,
+        out_dir,
+        workers=int(getattr(args, "workers", 1)),
+    )
     report = build_report(selected, answers, judgments)
     json_path, md_path = write_report(report, out_dir)
     print(f"{'DRY-RUN' if args.dry_run else 'LIVE'} pipeline завершён: заданий {len(selected)}")

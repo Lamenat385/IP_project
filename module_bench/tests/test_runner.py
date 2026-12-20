@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -312,6 +314,57 @@ def test_dry_run_benchmark_three_configs(tmp_path: Path, sample_cleaned: Path, s
     # Для DB-заглушки инструмент отдаёт лишь те записи, что совпали с FTS-запросом;
     # проверяем, что контекст не пуст хотя бы на одном задании.
     assert any(record["context_chars"] > 0 for record in results["db"])
+
+
+def test_parallel_run_benchmark_preserves_order_and_runs_concurrently(tmp_path: Path) -> None:
+    class SlowModel:
+        model_name = "slow"
+
+        def __init__(self) -> None:
+            self.lock = threading.Lock()
+            self.active = 0
+            self.max_active = 0
+            self.calls = 0
+
+        def chat(self, messages, tools=None, **kwargs):
+            with self.lock:
+                self.active += 1
+                self.calls += 1
+                self.max_active = max(self.max_active, self.active)
+            time.sleep(0.05)
+            with self.lock:
+                self.active -= 1
+            return AssistantMessage(content="Ответ готов")
+
+    tasks = [_task(index) for index in range(1, 5)]
+    model = SlowModel()
+    seen: list[str] = []
+    results = run_benchmark(
+        tasks,
+        ["clean"],
+        model_factory=lambda name: model,
+        tools_factory=lambda name, m: [],
+        output_dir=tmp_path,
+        on_result=lambda name, record: seen.append(record["task_id"]),
+        workers=4,
+    )
+    assert [record["task_id"] for record in results["clean"]] == ["T001", "T002", "T003", "T004"]
+    assert sorted(seen) == ["T001", "T002", "T003", "T004"]
+    assert model.calls == 4
+    assert model.max_active >= 2
+    assert len(read_jsonl(tmp_path / "answers_clean.jsonl")) == 4
+    try:
+        run_benchmark(
+            tasks,
+            ["clean"],
+            model_factory=lambda name: model,
+            tools_factory=lambda name, m: [],
+            workers=0,
+        )
+    except ValueError as exc:
+        assert "workers" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("ожидалась ошибка workers=0")
 
 
 def test_build_tools_for_config_errors(tmp_path: Path, sample_db: Path) -> None:

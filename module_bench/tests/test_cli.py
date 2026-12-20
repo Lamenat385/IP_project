@@ -105,6 +105,8 @@ def test_cli_pipeline_dry_run(tmp_path: Path, sample_cleaned: Path, sample_db: P
             str(sample_db),
             "--out-dir",
             str(out_dir),
+            "--workers",
+            "2",
         ]
     )
     assert code == 0
@@ -123,6 +125,7 @@ def test_cli_pipeline_dry_run(tmp_path: Path, sample_cleaned: Path, sample_db: P
     meta = json.loads((out_dir / "run_meta.json").read_text(encoding="utf-8"))
     assert meta["dry_run"] is True
     assert meta["tasks_total"] == 2
+    assert meta["params"]["workers"] == 2
     md = (out_dir / "report.md").read_text(encoding="utf-8")
     assert "dry-run" in md.lower()
 

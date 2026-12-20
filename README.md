@@ -88,7 +88,7 @@ IP_project/
 │   ├── requirements-dev.txt    # pytest
 │   ├── data/tasks.jsonl        # 75 заданий (JSONL)
 │   ├── source/bench/           # schema, retrieval, db_tool, budget, client, runner, judge, report, cli
-│   └── tests/                  # 56 офлайн-тестов (фейковые модели, эмбеддинги, временные БД)
+│   └── tests/                  # 58 офлайн-тестов (фейковые модели, эмбеддинги, временные БД)
 └── module_learning/            # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
 ```
 
@@ -316,7 +316,7 @@ pip install -r requirements-dev.txt
 python bench.py validate
 python bench.py stats
 python bench.py pipeline --dry-run --limit 3   # проверка конвейера без модели
-python -m pytest -q                             # 56 офлайн-тестов
+python -m pytest -q                             # 58 офлайн-тестов
 ```
 
 Подробности (состав датасета, поля заданий, CLI, судья, артефакты, dry-run) —
