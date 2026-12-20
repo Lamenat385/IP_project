@@ -53,10 +53,6 @@ IP_project/
 │       ├── cleanup.py          # правила очистки документа и текста
 │       └── __main__.py         # python -m docconvert
 │
-├── module_learning/            # ЗАГОТОВКА (только source/__init__.py)
-│   ├── requirements.txt        # пуст
-│   └── source/__init__.py
-│
 ├── module_database_maker/      # РЕАЛИЗОВАН: текст → журнал (JSONL) → семантическое дерево (SQLite)
 │   ├── run.py                  # точка входа: блоки → окно → модель → журнал
 │   ├── review.py               # ручная выборка записей по меткам (TASK 53)
@@ -81,15 +77,14 @@ IP_project/
 │   ├── source/web/             # paths, validation, searcher, pipeline, kbops, analytics, jobs, presets, server
 │   ├── static/                 # index.html, styles.css, js/ (api, charts, forms, jobs, tab-*, app)
 │   └── tests/                  # офлайн-тесты (pytest)
-├── module_bench/               # РЕАЛИЗОВАН: бенчмарк 75 заданий (clean vs RAG vs БД)
-│   ├── bench.py                # CLI: validate/stats/run/judge/report/pipeline
-│   ├── README.md               # датасет, конфигурации, LLM-судья, CLI, dry-run
-│   ├── requirements.txt        # рантайм — только stdlib
-│   ├── requirements-dev.txt    # pytest
-│   ├── data/tasks.jsonl        # 75 заданий (JSONL)
-│   ├── source/bench/           # schema, retrieval, db_tool, budget, client, runner, judge, report, cli
-│   └── tests/                  # 58 офлайн-тестов (фейковые модели, эмбеддинги, временные БД)
-└── module_learning/            # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
+└── module_bench/               # РЕАЛИЗОВАН: бенчмарк 75 заданий (clean vs RAG vs БД)
+    ├── bench.py                # CLI: validate/stats/run/judge/report/pipeline
+    ├── README.md               # датасет, конфигурации, LLM-судья, CLI, dry-run
+    ├── requirements.txt        # рантайм — только stdlib
+    ├── requirements-dev.txt    # pytest
+    ├── data/tasks.jsonl        # 75 заданий (JSONL)
+    ├── source/bench/           # schema, retrieval, db_tool, budget, client, runner, judge, report, cli
+    └── tests/                  # 58 офлайн-тестов (фейковые модели, эмбеддинги, временные БД)
 ```
 
 В git отслеживаются только исходники и конфиги: `*.pdf`, `*.gguf`, `.venv/`,
@@ -321,15 +316,6 @@ python -m pytest -q                             # 58 офлайн-тестов
 
 Подробности (состав датасета, поля заданий, CLI, судья, артефакты, dry-run) —
 в [`module_bench/README.md`](module_bench/README.md).
-
----
-
-## Модули-заготовки
-
-Следующий модуль сейчас содержит только пустой пакет `source/__init__.py` и
-пустой `requirements.txt` — реализация ещё не начата:
-
-- `module_learning/` — обучение/работа с моделью.
 
 ---
 

@@ -29,7 +29,6 @@ virtualenv, test suite, linter, formatter, or CI. Do not invent commands.
   classic RAG (BM25 or embeddings over `cleaned.md`, hybrid mode) and knowledge DB
   (`search_knowledge`), with agentic tool loop, LLM judge and reports. Entrypoint
   `bench.py`; dataset `data/tasks.jsonl`; docs in `module_bench/README.md`.
-- `module_learning/` — stub (only `source/__init__.py` + empty `requirements.txt`).
 
 Never commit `*.pdf`, `*.gguf`, `.venv/`, `.docling-cache/`, or generated
 `converted.md`/`converted.txt` (see `.gitignore`).
