@@ -1,17 +1,24 @@
-"""Чанкование корпуса, BM25-ретривер и задел под гибрид с эмбеддингами.
+"""Чанкование корпуса, BM25-ретривер и RAG на эмбеддингах.
 
-Классический RAG в бенчмарке по умолчанию работает на BM25 (stdlib, без
-внешних зависимостей и без вызовов модели). Когда сервер с embedding-моделью
-будет доступен, можно передать ``embedder`` в :class:`HybridRetriever`
-(``alpha`` задаёт вес BM25; ``1 - alpha`` — вес косинусной близости
-эмбеддингов). Без ``embedder`` ретривер полностью детерминирован.
+Поддерживаются три режима:
+
+* ``bm25`` — лексический поиск (stdlib, без модели и сети);
+* ``embeddings`` — dense-поиск по косинусной близости эмбеддингов;
+* ``hybrid`` — взвешенная комбинация BM25 и косинусной близости
+  (``alpha`` — вес BM25, ``1 - alpha`` — вес эмбеддингов).
+
+:class:`HttpEmbeddings` работает с OpenAI-совместимым ``/v1/embeddings``
+(например, Polza.ai), поддерживает API-ключ, батчи, повторы и дисковый кэш.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 import re
+import time
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -276,9 +283,10 @@ class Embeddings(Protocol):
 class HttpEmbeddings:
     """Клиент ``/v1/embeddings`` OpenAI-совместимого сервера (stdlib).
 
-    По умолчанию не используется (RAG работает на BM25). При появлении
-    embedding-модели укажите ``--embeddings-url``/``--embedding-model`` в CLI
-    или передайте этот объект в :class:`HybridRetriever`.
+    Поддерживает ``Authorization: Bearer``, батчи, повторы при сетевых/5xx
+    ошибках и дисковый JSON-кэш по хэшу текста (чтобы не пересчитывать
+    эмбеддинги чанков при повторных запусках). Без явной настройки CLI
+    ретривер работает на BM25.
     """
 
     def __init__(
@@ -286,43 +294,148 @@ class HttpEmbeddings:
         base_url: str = "http://127.0.0.1:8080/v1",
         model: str = "",
         *,
-        timeout: float = 60.0,
+        api_key: str = "",
+        timeout: float = 120.0,
+        batch_size: int = 16,
+        cache_path: str | Path | None = None,
+        retries: int = 2,
     ) -> None:
+        if int(batch_size) < 1:
+            raise ValueError("batch_size должен быть >= 1")
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self.api_key = api_key or ""
         self.timeout = float(timeout)
+        self.batch_size = int(batch_size)
+        self.retries = max(0, int(retries))
+        self.cache_path = self._resolve_cache_path(cache_path)
+        self._cache: dict[str, list[float]] | None = None
+
+    def _resolve_cache_path(self, cache_path: str | Path | None) -> Path | None:
+        if cache_path is None:
+            return None
+        path = Path(cache_path)
+        if path.suffix.lower() == ".json":
+            return path
+        slug = re.sub(r"[^0-9A-Za-z_.-]+", "_", self.model or "default")[:80]
+        digest = hashlib.sha256(f"{self.base_url}\n{self.model}".encode("utf-8")).hexdigest()[:10]
+        return path / f"embeddings_{slug}_{digest}.json"
+
+    def _load_cache(self) -> dict[str, list[float]]:
+        if self._cache is not None:
+            return self._cache
+        vectors: dict[str, list[float]] = {}
+        if self.cache_path is not None and self.cache_path.exists():
+            try:
+                data = json.loads(self.cache_path.read_text(encoding="utf-8"))
+                raw = data.get("vectors") if isinstance(data, dict) else None
+                if isinstance(raw, dict):
+                    for key, vector in raw.items():
+                        if isinstance(vector, list) and vector:
+                            vectors[str(key)] = [float(x) for x in vector]
+            except (OSError, ValueError, TypeError):
+                vectors = {}
+        self._cache = vectors
+        return vectors
+
+    def _save_cache(self, cache: Mapping[str, list[float]]) -> None:
+        if self.cache_path is None:
+            return
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "base_url": self.base_url,
+            "model": self.model,
+            "vectors": cache,
+        }
+        tmp_path = self.cache_path.with_suffix(self.cache_path.suffix + ".tmp")
+        tmp_path.write_text(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, self.cache_path)
+
+    def _embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
+        payload: dict[str, Any] = {"input": list(texts)}
+        if self.model:
+            payload["model"] = self.model
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        request = urllib.request.Request(
+            f"{self.base_url}/embeddings",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        last_error: Exception | None = None
+        for attempt in range(self.retries + 1):
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    body = json.loads(response.read().decode("utf-8"))
+                data = body.get("data") if isinstance(body, dict) else None
+                if not isinstance(data, list):
+                    raise RuntimeError("embeddings: неожиданный формат ответа")
+                vectors: list[list[float]] = []
+                for item in sorted(data, key=lambda row: row.get("index", 0)):
+                    vector = item.get("embedding")
+                    if not isinstance(vector, list) or not vector:
+                        raise RuntimeError("embeddings: пустой или некорректный вектор")
+                    vectors.append([float(x) for x in vector])
+                if len(vectors) != len(texts):
+                    raise RuntimeError("embeddings: число векторов не совпадает с числом текстов")
+                return vectors
+            except urllib.error.HTTPError as exc:
+                snippet = ""
+                try:
+                    snippet = exc.read().decode("utf-8", errors="replace")[:300]
+                except Exception:
+                    pass
+                last_error = RuntimeError(f"embeddings HTTP {exc.code}: {snippet or exc.reason}")
+                if exc.code in (400, 401, 403, 404, 422):
+                    raise last_error from exc
+            except urllib.error.URLError as exc:
+                last_error = RuntimeError(f"embeddings недоступны: {exc.reason}")
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc if isinstance(exc, RuntimeError) else RuntimeError(str(exc))
+            if attempt < self.retries:
+                time.sleep(0.5 * (attempt + 1))
+        assert last_error is not None
+        raise last_error
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         if not texts:
             return []
-        payload: dict[str, Any] = {"input": list(texts)}
-        if self.model:
-            payload["model"] = self.model
-        request = urllib.request.Request(
-            f"{self.base_url}/embeddings",
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                body = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"embeddings HTTP {exc.code}: {exc.reason}") from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError(f"embeddings недоступны: {exc.reason}") from exc
-        data = body.get("data") if isinstance(body, dict) else None
-        if not isinstance(data, list):
-            raise RuntimeError("embeddings: неожиданный формат ответа")
-        vectors: list[list[float]] = []
-        for item in sorted(data, key=lambda row: row.get("index", 0)):
-            vector = item.get("embedding")
-            if not isinstance(vector, list) or not vector:
-                raise RuntimeError("embeddings: пустой или некорректный вектор")
-            vectors.append([float(x) for x in vector])
-        if len(vectors) != len(texts):
-            raise RuntimeError("embeddings: число векторов не совпадает с числом текстов")
-        return vectors
+        normalized = [str(text) for text in texts]
+        cache = self._load_cache()
+        keys = [hashlib.sha256(text.encode("utf-8")).hexdigest() for text in normalized]
+        missing: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for key, text in zip(keys, normalized):
+            if key not in cache and key not in seen:
+                seen.add(key)
+                missing.append((key, text))
+        if missing:
+            for start in range(0, len(missing), self.batch_size):
+                batch = missing[start:start + self.batch_size]
+                vectors = self._embed_batch([text for _, text in batch])
+                if len(vectors) != len(batch):
+                    raise RuntimeError("embeddings: число векторов не совпадает с размером батча")
+                for (key, _), vector in zip(batch, vectors):
+                    if not vector:
+                        raise RuntimeError("embeddings: пустой вектор")
+                    if cache:
+                        expected_dim = len(next(iter(cache.values())))
+                        if len(vector) != expected_dim:
+                            raise RuntimeError("embeddings: размерность векторов не совпадает с кэшем")
+                    cache[key] = vector
+            self._save_cache(cache)
+        vectors_out: list[list[float]] = []
+        for key in keys:
+            vector = cache.get(key)
+            if vector is None:
+                raise RuntimeError("embeddings: отсутствует вектор после вычисления")
+            vectors_out.append(vector)
+        return vectors_out
 
 
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
@@ -358,7 +471,11 @@ class HybridRetriever:
 
     @property
     def mode(self) -> str:
-        return "hybrid_bm25_embeddings" if self.embedder is not None else "bm25"
+        if self.embedder is None or self.alpha >= 1.0:
+            return "bm25"
+        if self.alpha <= 0.0:
+            return "embeddings"
+        return "hybrid_bm25_embeddings"
 
     def _ensure_chunk_vectors(self) -> list[list[float]]:
         if self.embedder is None:
@@ -417,8 +534,9 @@ class RetrieveChunksTool:
     name = "retrieve_chunks"
     description = (
         "Найти релевантные фрагменты очищенного корпуса учебных пособий по "
-        "поисковому запросу (BM25, при настроенных эмбеддингах — гибридный поиск). "
-        "Возвращает до top_k чанков с указанием документа, раздела, оценки и текста."
+        "поисковому запросу (BM25, поиск по эмбеддингам или гибридный поиск — "
+        "в зависимости от настроек). Возвращает до top_k чанков с указанием "
+        "документа, раздела, оценки и текста."
     )
     parameters: dict[str, Any] = {
         "type": "object",

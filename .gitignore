@@ -41,6 +41,7 @@ workspace/
 # Benchmark dataset is tracked (75 tasks); generated runs stay ignored.
 !module_bench/data/tasks.jsonl
 module_bench/runs/
+module_bench/cache/
 
 # Agents
 .agents

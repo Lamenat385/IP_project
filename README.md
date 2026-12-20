@@ -88,7 +88,7 @@ IP_project/
 │   ├── requirements-dev.txt    # pytest
 │   ├── data/tasks.jsonl        # 75 заданий (JSONL)
 │   ├── source/bench/           # schema, retrieval, db_tool, budget, client, runner, judge, report, cli
-│   └── tests/                  # 48 офлайн-тестов (фейковые модели, временные БД)
+│   └── tests/                  # 52 офлайн-теста (фейковые модели, эмбеддинги, временные БД)
 └── module_learning/            # ЗАГОТОВКА (только source/__init__.py, requirements пуст)
 ```
 
@@ -300,8 +300,8 @@ Runtime — только stdlib (плюс собственный SVG/HTML-фро
 конфигураций агента:
 
 - `clean` — модель отвечает только по условию задания;
-- `rag` — агент с инструментом `retrieve_chunks` (BM25 по чанкам
-  `cleaned.md`; задел под гибрид с эмбеддингами);
+- `rag` — агент с инструментом `retrieve_chunks`: BM25, dense-поиск по
+  эмбеддингам или гибрид BM25 + эмбеддинги по чанкам `cleaned.md`;
 - `db` — агент с инструментом `search_knowledge` (рекурсивный LLM-поиск по
   дереву `knowledge.db` из `module_tools`).
 
@@ -316,7 +316,7 @@ pip install -r requirements-dev.txt
 python bench.py validate
 python bench.py stats
 python bench.py pipeline --dry-run --limit 3   # проверка конвейера без модели
-python -m pytest -q                             # 48 офлайн-тестов
+python -m pytest -q                             # 52 офлайн-теста
 ```
 
 Подробности (состав датасета, поля заданий, CLI, судья, артефакты, dry-run) —

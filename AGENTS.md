@@ -26,7 +26,7 @@ virtualenv, test suite, linter, formatter, or CI. Do not invent commands.
   DB operations + analytics/charts/tree/search. Runtime stdlib-only; docs in
   `module_web/README.md`.
 - `module_bench/` — implemented: 75-task benchmark for comparing clean model,
-  classic RAG (BM25 over `cleaned.md`, embeddings hook) and knowledge DB
+  classic RAG (BM25 or embeddings over `cleaned.md`, hybrid mode) and knowledge DB
   (`search_knowledge`), with agentic tool loop, LLM judge and reports. Entrypoint
   `bench.py`; dataset `data/tasks.jsonl`; docs in `module_bench/README.md`.
 - `module_learning/` — stub (only `source/__init__.py` + empty `requirements.txt`).
@@ -160,9 +160,13 @@ python bench.py report --run-dir runs\eval_001
 - `data/tasks.jsonl` (75 tasks, 37 calculation / 15 theory / 11 algorithm /
   12 verification; 17 medium / 58 hard (no easy); docs 0002=30, 0004=15,
   0005=30) is tracked via a `.gitignore` exception; generated `runs/` ignored.
-- Tools: `retrieve_chunks` (BM25 over `cleaned.md`, optional hybrid embeddings)
-  for `rag`; `search_knowledge` from `module_tools` for `db`; shared
-  6000-char tool-context budget `--max-context-chars`.
+- Tools: `retrieve_chunks` for `rag` — `--rag-mode auto|bm25|embeddings|hybrid`
+  over `cleaned.md`; embeddings via `--embeddings-url`, `--embedding-model`,
+  `--embeddings-api-key-env` (Polza `/v1/embeddings`, e.g.
+  `qwen/qwen3-embedding-4b`), batch/cache `--embedding-cache`
+  (`module_bench/cache/` ignored, auto + stdlib); `search_knowledge` from
+  `module_tools` for `db`; shared 6000-char tool-context budget
+  `--max-context-chars`.
 - `--dry-run` uses `DryRunModel`/`DryRunJudge` stubs and FTS5 simulation for DB
   (no network/model calls); real evaluation is LLM-judge only. Judge can use an
   external OpenAI-compatible API via `--judge-url`, `--judge-model`,
@@ -173,7 +177,9 @@ python bench.py report --run-dir runs\eval_001
   budget exhaustion forces a final answer. Real run outputs (ignored):
   `module_bench/runs/real_smoke_b040_b066_v3/`,
   `module_bench/runs/hard_B047_judge_deepseek_v2/`.
-- Tests: `python -m pytest -q` (48 offline tests).
+- RAG on embeddings smoke artifacts (ignored):
+  `module_bench/runs/rag_embeddings_smoke/`.
+- Tests: `python -m pytest -q` (52 offline tests).
 
 ## module_web
 

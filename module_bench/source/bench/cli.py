@@ -112,12 +112,31 @@ def _add_run_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--rag-top-k", type=int, default=5, help="top_k по умолчанию для retrieve_chunks")
     parser.add_argument("--db-limit", type=int, default=5, help="limit по умолчанию для search_knowledge")
     parser.add_argument(
+        "--rag-mode",
+        choices=["auto", "bm25", "embeddings", "hybrid"],
+        default="auto",
+        help="Режим RAG: auto = embeddings, если заданы --embeddings-url и --embedding-model, иначе bm25; embeddings — только косинус эмбеддингов; hybrid — BM25+эмбеддинги",
+    )
+    parser.add_argument(
         "--embeddings-url",
         default="",
-        help="URL OpenAI-совместимого /v1/embeddings для гибридного RAG (пока не используется по умолчанию)",
+        help="Базовый URL OpenAI-совместимого API эмбеддингов, включая /v1 (например https://polza.ai/api/v1)",
     )
-    parser.add_argument("--embedding-model", default="", help="id embedding-модели для гибридного RAG")
-    parser.add_argument("--hybrid-alpha", type=float, default=0.5, help="Вес BM25 в гибридном RAG (0..1)")
+    parser.add_argument("--embedding-model", default="", help="id embedding-модели (например qwen/qwen3-embedding-4b)")
+    parser.add_argument(
+        "--embeddings-api-key-env",
+        default="",
+        help="Имя переменной окружения с API-ключом эмбеддингов (рекомендуется вместо --embeddings-api-key)",
+    )
+    parser.add_argument("--embeddings-api-key", default="", help="API-ключ эмбеддингов напрямую (не рекомендуется)")
+    parser.add_argument("--embedding-batch-size", type=int, default=16, help="Размер батча текстов для запроса эмбеддингов")
+    parser.add_argument(
+        "--embedding-cache",
+        type=Path,
+        default=BENCH_DIR / "cache" / "embeddings",
+        help="Каталог или JSON-файл кэша эмбеддингов",
+    )
+    parser.add_argument("--hybrid-alpha", type=float, default=0.5, help="Вес BM25 в hybrid-режиме (0 — только эмбеддинги, 1 — только BM25)")
 
 
 def _select_tasks(args: argparse.Namespace) -> list[Any]:
@@ -138,18 +157,59 @@ def _select_tasks(args: argparse.Namespace) -> list[Any]:
     return selected
 
 
+def _embeddings_api_key_from_args(args: argparse.Namespace) -> str:
+    direct = str(getattr(args, "embeddings_api_key", "") or "")
+    if direct:
+        return direct
+    env_name = str(getattr(args, "embeddings_api_key_env", "") or "")
+    if env_name:
+        value = os.environ.get(env_name, "")
+        if not value:
+            raise ValueError(f"переменная окружения {env_name} не задана или пуста")
+        return value
+    return ""
+
+
+def _resolve_rag_mode(args: argparse.Namespace) -> str:
+    mode = str(getattr(args, "rag_mode", "auto") or "auto")
+    url = str(getattr(args, "embeddings_url", "") or "").strip()
+    model = str(getattr(args, "embedding_model", "") or "").strip()
+    if mode == "auto":
+        if bool(url) != bool(model):
+            raise ValueError(
+                "Для RAG на эмбеддингах нужно указать и --embeddings-url, и --embedding-model "
+                "(либо не указывать ни один из них для BM25)"
+            )
+        return "embeddings" if url and model else "bm25"
+    if mode in ("embeddings", "hybrid") and (not url or not model):
+        raise ValueError(f"Режим --rag-mode {mode} требует --embeddings-url и --embedding-model")
+    return mode
+
+
 def _build_runtime(
     args: argparse.Namespace,
     config_name: str,
 ) -> tuple[Callable[[str], Any], Callable[[str, Any], Sequence[Any]]]:
     dry_run = bool(getattr(args, "dry_run", False))
     embedder = None
-    if not dry_run and config_name == "rag" and getattr(args, "embeddings_url", ""):
-        embedder = HttpEmbeddings(
-            base_url=args.embeddings_url,
-            model=args.embedding_model,
-            timeout=60.0,
-        )
+    rag_alpha = 0.5
+    if config_name == "rag":
+        rag_mode = _resolve_rag_mode(args)
+        if rag_mode in ("embeddings", "hybrid"):
+            if dry_run:
+                raise ValueError(
+                    "dry-run не поддерживает RAG на эмбеддингах (сетевые вызовы отключены); "
+                    "запустите без --dry-run или используйте --rag-mode bm25"
+                )
+            embedder = HttpEmbeddings(
+                base_url=args.embeddings_url,
+                model=args.embedding_model,
+                api_key=_embeddings_api_key_from_args(args),
+                timeout=120.0,
+                batch_size=args.embedding_batch_size,
+                cache_path=args.embedding_cache,
+            )
+            rag_alpha = 0.0 if rag_mode == "embeddings" else float(args.hybrid_alpha)
 
     def model_factory(name: str) -> Any:
         if dry_run:
@@ -173,6 +233,7 @@ def _build_runtime(
                 chunk_size=args.chunk_size,
                 overlap=args.overlap,
                 rag_top_k=args.rag_top_k,
+                hybrid_alpha=rag_alpha,
             )
         if name == "db":
             return build_tools_for_config(
@@ -239,10 +300,14 @@ def _run_configs(args: argparse.Namespace, selected: list[Any], out_dir: Path) -
             "chunk_size": args.chunk_size,
             "overlap": args.overlap,
             "rag_top_k": args.rag_top_k,
+            "rag_mode": getattr(args, "rag_mode", "auto"),
+            "effective_rag_mode": (_resolve_rag_mode(args) if "rag" in args.configs else None),
             "db_limit": args.db_limit,
-            "embeddings_url": args.embeddings_url,
-            "embedding_model": args.embedding_model,
-            "hybrid_alpha": args.hybrid_alpha,
+            "embeddings_url": getattr(args, "embeddings_url", ""),
+            "embedding_model": getattr(args, "embedding_model", ""),
+            "embedding_batch_size": getattr(args, "embedding_batch_size", 16),
+            "embedding_cache": str(getattr(args, "embedding_cache", "")),
+            "hybrid_alpha": getattr(args, "hybrid_alpha", 0.5),
         },
     }
     (out_dir / "run_meta.json").write_text(

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from argparse import Namespace
 
-from source.bench.cli import _judge_api_key_from_args, main
+from source.bench.cli import _embeddings_api_key_from_args, _judge_api_key_from_args, _resolve_rag_mode, main
 from source.bench.runner import write_jsonl
 from source.bench.schema import filter_tasks, load_tasks
 
@@ -26,6 +26,47 @@ def test_judge_api_key_resolution(monkeypatch) -> None:
         _judge_api_key_from_args(Namespace(judge_api_key="", judge_api_key_env="MISSING_ENV_KEY"))
     except ValueError as exc:
         assert "MISSING_ENV_KEY" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("ожидалась ошибка о незаданной переменной окружения")
+
+
+def test_rag_mode_and_embeddings_key_resolution(monkeypatch) -> None:
+    def args(**kw):
+        base = dict(
+            rag_mode="auto",
+            embeddings_url="",
+            embedding_model="",
+            embeddings_api_key="",
+            embeddings_api_key_env="",
+        )
+        base.update(kw)
+        return Namespace(**base)
+
+    assert _resolve_rag_mode(args()) == "bm25"
+    assert _resolve_rag_mode(args(embeddings_url="https://polza.ai/api/v1", embedding_model="m")) == "embeddings"
+    assert _resolve_rag_mode(args(rag_mode="hybrid", embeddings_url="https://polza.ai/api/v1", embedding_model="m")) == "hybrid"
+    assert _resolve_rag_mode(args(rag_mode="bm25", embeddings_url="u", embedding_model="m")) == "bm25"
+    for bad in (
+        args(embeddings_url="https://polza.ai/api/v1"),
+        args(embedding_model="m"),
+        args(rag_mode="embeddings"),
+        args(rag_mode="hybrid", embeddings_url="u"),
+    ):
+        try:
+            _resolve_rag_mode(bad)
+        except ValueError:
+            pass
+        else:  # pragma: no cover
+            raise AssertionError(f"ожидалась ошибка для {bad!r}")
+
+    monkeypatch.setenv("TEST_EMB_KEY", "env-emb-secret")
+    assert _embeddings_api_key_from_args(args(embeddings_api_key_env="TEST_EMB_KEY")) == "env-emb-secret"
+    assert _embeddings_api_key_from_args(args(embeddings_api_key="direct")) == "direct"
+    assert _embeddings_api_key_from_args(args()) == ""
+    try:
+        _embeddings_api_key_from_args(args(embeddings_api_key_env="MISSING_EMB_KEY"))
+    except ValueError as exc:
+        assert "MISSING_EMB_KEY" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("ожидалась ошибка о незаданной переменной окружения")
 

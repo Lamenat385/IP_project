@@ -379,6 +379,7 @@ def build_tools_for_config(
     chunk_size: int = 1000,
     overlap: int = 150,
     rag_top_k: int = 5,
+    hybrid_alpha: float = 0.5,
     db_limit: int = 5,
 ) -> list[Any]:
     """Собрать инструменты для конфигурации (clean возвращает пустой список)."""
@@ -393,6 +394,7 @@ def build_tools_for_config(
             chunk_size=chunk_size,
             overlap=overlap,
             embedder=embedder,
+            alpha=hybrid_alpha,
         )
         return [RetrieveChunksTool(retriever, default_top_k=rag_top_k, max_top_k=10)]
     if config_name == "db":

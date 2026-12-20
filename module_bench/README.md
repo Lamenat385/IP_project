@@ -17,7 +17,7 @@
 модель); метрики: правильность, отсутствие галлюцинаций, логическая
 безупречность решения.
 
-> Каркас проверен dry-run на заглушках и 48 офлайн-тестами. Реальные прогоны:
+> Каркас проверен dry-run на заглушках и 52 офлайн-тестами. Реальные прогоны:
 > `runs/real_smoke_b040_b066_v3/` — два задания на локальной
 > `Qwen4-35B-A3B-UD-IQ4_XS` с судьёй на той же модели;
 > `runs/hard_B047_judge_deepseek_v2/` — сложное задание `B047` (собственные
@@ -129,15 +129,32 @@
 
 - Корпус `workspace/cleaned/cleaned.md` режется на чанки ~1000 символов с
   перекрытием 150 (`chunk_markdown`), с сохранением кода документа и раздела.
-- Ретривер по умолчанию — **BM25** (`BM25Index`, stdlib, детерминированно, без
-  эмбеддингов и без обращений к серверу).
-- **Задел под эмбеддинги**: `HybridRetriever(chunks, embedder=..., alpha=...)`
-  поддерживает гибрид BM25 + косинус эмбеддингов; `HttpEmbeddings` — клиент
-  OpenAI-совместимого `/v1/embeddings`. В CLI включается флагами
-  `--embeddings-url`, `--embedding-model`, `--hybrid-alpha` (по умолчанию
-  выключено; реальные прогоны с эмбеддингами — позже, когда сервер свободен).
+- Поддерживаются три режима (`--rag-mode`):
+  - `bm25` — лексический поиск (`BM25Index`, stdlib, детерминированно, без
+    обращений к сети);
+  - `embeddings` — **dense-поиск по косинусной близости эмбеддингов** чанков
+    и запроса (без BM25);
+  - `hybrid` — взвешенная сумма BM25 и косинуса эмбеддингов
+    (`--hybrid-alpha`: вес BM25, по умолчанию 0.5).
+- `auto` (по умолчанию): если заданы и `--embeddings-url`, и
+  `--embedding-model`, выбирается `embeddings`; иначе `bm25`.
+- `HttpEmbeddings` — клиент OpenAI-совместимого `/v1/embeddings`:
+  - `--embeddings-url` (базовый URL с `/v1`, например
+    `https://polza.ai/api/v1`),
+  - `--embedding-model` (например `qwen/qwen3-embedding-4b` или
+    `intfloat/multilingual-e5-large`),
+  - `--embeddings-api-key-env POLZA_API_KEY` (ключ из переменной окружения;
+    ключ не пишется в файлы и `run_meta.json`),
+  - батчи (`--embedding-batch-size`, по умолчанию 16), повторы при сетевых/5xx
+    ошибках, дисковый кэш по SHA-256 текста
+    (`--embedding-cache`, по умолчанию `module_bench/cache/embeddings/`,
+    каталог в `.gitignore`).
+- Эмбеддинги чанков считаются один раз и кэшируются; при повторных запусках
+  запрашиваются только новые тексты (например, формулировки запросов модели).
 - Инструмент агента `retrieve_chunks(query, top_k=5)` возвращает чанки с
-  `doc`, `section`, `score`, `text`. Модель сама формулирует запросы.
+  `doc`, `section`, `score`, `text`; в результате указано `retriever`:
+  `bm25` / `embeddings` / `hybrid_bm25_embeddings`. Модель сама формулирует
+  запросы.
 
 ### DB (`db`)
 
@@ -253,6 +270,13 @@ python bench.py pipeline --ids B047 --configs clean rag db --out-dir runs\eval_b
   --judge-url https://polza.ai/api/v1 `
   --judge-model deepseek/deepseek-v4.1-flash-1214 `
   --judge-api-key-env POLZA_API_KEY --judge-json-mode json_object
+
+# RAG на эмбеддингах через Polza.ai (тот же ключ из POLZA_API_KEY):
+python bench.py pipeline --configs rag --rag-mode embeddings `
+  --embeddings-url https://polza.ai/api/v1 `
+  --embedding-model qwen/qwen3-embedding-4b `
+  --embeddings-api-key-env POLZA_API_KEY `
+  --out-dir runs\rag_embeddings
 ```
 
 Полезные флаги:
@@ -275,7 +299,11 @@ python bench.py pipeline --ids B047 --configs clean rag db --out-dir runs\eval_b
 | `--judge-url`, `--judge-api-key-env`, `--judge-json-mode` | — | внешний OpenAI-совместимый API судьи (Polza.ai и т.п.) |
 | `--chunk-size`, `--overlap`, `--rag-top-k` | 1000, 150, 5 | параметры RAG |
 | `--db-limit` | 5 | `limit` по умолчанию для `search_knowledge` |
-| `--embeddings-url`, `--embedding-model`, `--hybrid-alpha` | выкл., —, 0.5 | гибрид BM25 + эмбеддинги (позже) |
+| `--rag-mode` | `auto` | `auto` / `bm25` / `embeddings` / `hybrid` |
+| `--embeddings-url`, `--embedding-model` | выкл. | OpenAI-совместимый `/v1/embeddings` и id модели |
+| `--embeddings-api-key-env`, `--embeddings-api-key` | — | API-ключ эмбеддингов (рекомендуется env-переменная) |
+| `--embedding-batch-size`, `--embedding-cache` | 16, `cache/embeddings` | батч запросов и кэш эмбеддингов |
+| `--hybrid-alpha` | 0.5 | вес BM25 в режиме `hybrid` (0 — только эмбеддинги) |
 
 > ⚠️ `--dry-run` использует `DryRunModel` и `DryRunJudge` — заглушки, которые
 > не решают задания и всегда возвращают «correct». Числа dry-run-отчёта не
@@ -321,7 +349,7 @@ module_bench/
 │   ├── judge.py               # LLM-судья, JUDGE_SCHEMA, DryRunJudge
 │   ├── report.py              # метрики, report.json / report.md
 │   └── cli.py                 # argparse-команды
-└── tests/                     # 48 офлайн-тестов (фейковые модели, временные БД)
+└── tests/                     # 52 офлайн-теста (фейковые модели, эмбеддинги, временные БД)
 ```
 
 ## Тесты
@@ -335,8 +363,9 @@ python -m pytest -q
 ```
 
 Проверяются: целостность датасета (состав, привязка к документам, уникальность
-id, ошибки схемы), чанкование и BM25/гибридный ретривер, FTS5-имитация и
-обёртка `search_knowledge`, агентский цикл (лимиты шагов/инструментов/контекста,
+id, ошибки схемы), чанкование, BM25/dense-эмбеддинги/гибридный ретривер,
+батчинг, авторизация и кэш `HttpEmbeddings`, FTS5-имитация и обёртка
+`search_knowledge`, агентский цикл (лимиты шагов/инструментов/контекста,
 ошибки модели и инструментов), схема и валидация вердиктов судьи,
 агрегация метрик и отчётов, CLI-команды (включая end-to-end dry-run pipeline).
 
@@ -344,9 +373,11 @@ id, ошибки схемы), чанкование и BM25/гибридный р
 
 - Корпус — три учебных пособия по высшей математике; задания не выходят за их
   содержание. `0008` (МАИ) не используется.
-- RAG-ретривер по умолчанию лексический (BM25) без морфологического стемминга;
-  гибрид с эмбеддингами подготовлен в коде, но требует embedding-модели на
-  сервере.
+- Без настроенных эмбеддингов RAG работает на BM25 (лексический поиск без
+  морфологического стемминга). Для dense-режима нужен доступ к embedding-API;
+  качество зависит от модели эмбеддингов и от OCR-шума в чанках `cleaned.md`.
+  В `--dry-run` сетевые эмбеддинги отключены: используйте `--rag-mode bm25`
+  или запускайте без `--dry-run`.
 - DB-конфигурация вызывает `search_knowledge`, который сам использует LLM для
   обхода дерева; при сравнении с RAG это отражается на числе LLM-вызовов и
   времени (метрика `avg_model_calls`/`duration_s`).
