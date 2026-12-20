@@ -179,6 +179,9 @@ python bench.py report --run-dir runs\eval_001
   `module_bench/runs/hard_B047_judge_deepseek_v2/`.
 - RAG on embeddings smoke artifacts (ignored):
   `module_bench/runs/rag_embeddings_smoke/`.
+- Qwen3.5-4B full run (workers=4, BM25 RAG, judge DeepSeek; ignored):
+  `module_bench/runs/full75_qwen35_4b_deepseek_16k_w4/`, report in
+  `module_bench/REPORT_QWEN35_4B.md`.
 - Progress: `run`/`judge`/`pipeline` print per-item percentage lines (config and
   overall, elapsed/ETA) and atomically update `<out-dir>/progress.json`
   (`source/bench/progress.py`).
